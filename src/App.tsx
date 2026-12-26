@@ -15,7 +15,9 @@ import {
   Archive,
   Bookmark,
   CircleDashed,
+  Eye,
   Loader2,
+  Lock,
   MessageSquare,
   MessageSquarePlus,
   Moon,
@@ -27,6 +29,7 @@ import {
   Sun,
   Users,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from './lib/firebase';
 import {
@@ -34,6 +37,7 @@ import {
   ensureUserProfile,
   getChatDisplayMeta,
   getOrCreateDirectChat,
+  hideContactWithCode,
   markChatRead,
   markUserLoggedOut,
   recordReferral,
@@ -41,10 +45,12 @@ import {
   sendImageMessage,
   sendPresenceHeartbeat,
   sendTextMessage,
+  unhideContact,
 } from './lib/chatService';
 import { getOrCreateIdentityKeyPair, isWebCryptoAvailable } from './lib/crypto';
 import {
   formatChatListTime,
+  hashSecretCode,
   isUserActivelyOnline,
   playNotificationChime,
 } from './lib/media';
@@ -73,6 +79,7 @@ import { CallsPanel } from './components/CallsPanel';
 import { ChatThread } from './components/ChatThread';
 import { ContactsPanel } from './components/ContactsPanel';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { HideContactModal } from './components/HideContactModal';
 import { PWAInstallButton } from './components/InstallAppGuide';
 import { InviteModal } from './components/InviteModal';
 import { LoginScreen } from './components/LoginScreen';
@@ -81,6 +88,7 @@ import { NathanAiPanel } from './components/NathanAiPanel';
 import { NewChatModal } from './components/NewChatModal';
 import { NflLogo } from './components/NflLogo';
 import { OnboardingModal } from './components/OnboardingModal';
+import { ProfilePhotoViewerModal, type ProfilePhotoTarget } from './components/ProfilePhotoViewerModal';
 import { SettingsPanel } from './components/SettingsPanel';
 import { StatusPanel } from './components/StatusPanel';
 
@@ -141,6 +149,8 @@ function NflApp() {
   const [callAttempt, setCallAttempt] = useState(0);
   const [seenIncomingIds, setSeenIncomingIds] = useState<Record<string, boolean>>({});
   const [, setPresenceTick] = useState(0);
+  const [photoTarget, setPhotoTarget] = useState<ProfilePhotoTarget | null>(null);
+  const [hideTarget, setHideTarget] = useState<UserProfile | null>(null);
 
   const pendingRegMetaRef = useRef<{ fullName?: string; username?: string; phone?: string } | undefined>(
     undefined
@@ -148,6 +158,8 @@ function NflApp() {
   const heartbeatRef = useRef<number | null>(null);
   const prevChatTimesRef = useRef<Record<string, number>>({});
   const initialChatsLoadedRef = useRef(false);
+  const savedContactsRef = useRef(savedContacts);
+  savedContactsRef.current = savedContacts;
   const notifPrefsRef = useRef({ sound: true, browser: false });
   notifPrefsRef.current = {
     sound: privateInfo?.soundNotifications ?? true,
@@ -390,9 +402,18 @@ function NflApp() {
                 typeof Notification !== 'undefined' &&
                 Notification.permission === 'granted'
               ) {
-                const title = chat.type === 'group' ? chat.name || 'NFL Chatter Group' : 'New message on NFL Chatter';
+                const peerUid =
+                  chat.type === 'direct'
+                    ? chat.memberIds.find((id) => id !== myUid) || ''
+                    : '';
+                const isHiddenPeer = Boolean(peerUid && savedContactsRef.current[peerUid]?.hidden);
+                const title = isHiddenPeer
+                  ? 'NFL Chatter'
+                  : chat.type === 'group'
+                    ? chat.name || 'NFL Chatter Group'
+                    : 'New message on NFL Chatter';
                 new Notification(title, {
-                  body: chat.lastMessageText || 'You received a new message.',
+                  body: isHiddenPeer ? 'New notification' : chat.lastMessageText || 'You received a new message.',
                 });
               }
             }
@@ -587,21 +608,32 @@ function NflApp() {
   const unreadChatsCount = useMemo(() => {
     return chats.filter((chat) => {
       if (chat.id === activeChatId) return false;
+      if (chat.type === 'direct') {
+        const otherUid = chat.memberIds.find((id) => id !== myUid);
+        if (otherUid && savedContacts[otherUid]?.hidden) return false;
+      }
       const flag = myChatFlags[chat.id];
       const lastAt = chat.lastMessageAt?.toMillis?.() ?? 0;
       const lastRead = flag?.lastReadAt?.toMillis?.() ?? lastAt;
       return chat.lastMessageSenderId !== myUid && lastAt > lastRead;
     }).length;
-  }, [chats, activeChatId, myChatFlags, myUid]);
+  }, [chats, activeChatId, myChatFlags, myUid, savedContacts]);
 
   const onlineOthersCount = useMemo(
-    () => directory.filter((u) => u.uid !== myUid && isUserActivelyOnline(u)).length,
-    [directory, myUid]
+    () =>
+      directory.filter(
+        (u) => u.uid !== myUid && !savedContacts[u.uid]?.hidden && isUserActivelyOnline(u)
+      ).length,
+    [directory, myUid, savedContacts]
   );
 
   const filteredChats = useMemo(() => {
     const q = chatSearch.trim().toLowerCase();
     const list = chats.filter((chat) => {
+      if (chat.type === 'direct') {
+        const otherUid = chat.memberIds.find((id) => id !== myUid);
+        if (otherUid && savedContacts[otherUid]?.hidden) return false;
+      }
       const flag = myChatFlags[chat.id];
       const archived = Boolean(flag?.archived);
       if (chatFilter === 'archived') {
@@ -623,7 +655,44 @@ function NflApp() {
       return (b.lastMessageAt?.toMillis?.() ?? 0) - (a.lastMessageAt?.toMillis?.() ?? 0);
     });
     return list;
-  }, [chats, chatSearch, chatFilter, myChatFlags, myUid, usersById]);
+  }, [chats, chatSearch, chatFilter, myChatFlags, myUid, usersById, savedContacts]);
+
+  const unlockedHiddenChatEntries = useMemo(() => {
+    const probeHash = hashSecretCode(myUid, chatSearch);
+    if (!probeHash) return [];
+    return Object.values(savedContacts)
+      .filter((entry) => entry.hidden && entry.secretHash === probeHash && !blockedUsers[entry.contactUid])
+      .map((entry) => {
+        const existingChat =
+          chats.find(
+            (c) =>
+              c.type === 'direct' &&
+              c.memberIds.includes(entry.contactUid) &&
+              c.memberIds.length === 2
+          ) || null;
+        const userProfile: UserProfile = usersById[entry.contactUid] || {
+          uid: entry.contactUid,
+          displayName: entry.nickname || 'Hidden Contact',
+          displayNameLower: (entry.nickname || 'Hidden Contact').toLowerCase(),
+          username: 'hidden_contact',
+          usernameLower: 'hidden_contact',
+          phone: '',
+          showPhone: false,
+          showLastSeen: false,
+          photoURL: '',
+          about: '',
+          discoverable: false,
+          isOnline: false,
+          sessionActive: false,
+          lastHeartbeatAt: null,
+          lastSeen: null,
+          publicKeyJwk: '',
+          createdAt: null,
+          updatedAt: null,
+        };
+        return { entry, existingChat, userProfile };
+      });
+  }, [myUid, chatSearch, savedContacts, blockedUsers, chats, usersById]);
 
   const activeChat = useMemo(
     () => chats.find((c) => c.id === activeChatId) || null,
@@ -636,10 +705,11 @@ function NflApp() {
     return statuses.filter(
       (s) =>
         s.userId !== myUid &&
+        !savedContacts[s.userId]?.hidden &&
         (s.expiresAt?.toMillis?.() ?? 0) > nowMs &&
         !s.viewedBy.includes(myUid)
     ).length;
-  }, [statuses, myUid]);
+  }, [statuses, myUid, savedContacts]);
 
   const handleGoogleSignIn = async () => {
     await signInWithPopup(auth, googleProvider);
@@ -726,6 +796,36 @@ function NflApp() {
 
   const toggleQuickTheme = () => {
     setThemeId(isDark ? 'porcelain-teal' : DEFAULT_THEME_ID);
+  };
+
+  const handleConfirmHideContact = async (secretNumber: string) => {
+    if (!me || !hideTarget) return;
+    await hideContactWithCode(
+      me.uid,
+      hideTarget.uid,
+      hideTarget.displayName,
+      secretNumber,
+      Boolean(savedContacts[hideTarget.uid])
+    );
+    // If currently viewing the direct chat with this contact, close it cleanly so it hides immediately
+    if (
+      activeChat &&
+      activeChat.type === 'direct' &&
+      activeChat.memberIds.includes(hideTarget.uid) &&
+      activeChat.memberIds.length === 2
+    ) {
+      setActiveChatId(null);
+    }
+  };
+
+  const handleUnhideContactByUid = async (contactUid: string) => {
+    if (!me) return;
+    await unhideContact(me.uid, contactUid);
+  };
+
+  const handleUnhideContactUser = async (user: UserProfile) => {
+    if (!me) return;
+    await unhideContact(me.uid, user.uid);
   };
 
   if (!authReady) {
@@ -945,9 +1045,19 @@ function NflApp() {
                 <input
                   value={chatSearch}
                   onChange={(e) => setChatSearch(e.target.value)}
-                  placeholder="Search conversations"
+                  placeholder="Search chats or secret number"
                   className="w-full bg-transparent text-sm text-[#0f172a] dark:text-white placeholder-[#64748b] focus:outline-none"
                 />
+                {chatSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setChatSearch('')}
+                    aria-label="Clear search"
+                    className="text-[#64748b] hover:text-[#0f172a] dark:hover:text-white cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
               </div>
 
               <div className="flex items-center gap-1 p-1 rounded-lg bg-[#f1f5f9] dark:bg-[#152334]">
@@ -1008,43 +1118,122 @@ function NflApp() {
                   </button>
                 )}
 
+              {/* Unlocked Hidden Contacts (only visible when exact secret number is typed) */}
+              {unlockedHiddenChatEntries.length > 0 && (
+                <div className="mb-2 rounded-xl border border-[#1d6feb]/30 bg-[#1d6feb]/8 p-2 space-y-1">
+                  <div className="flex items-center justify-between px-1">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#1d6feb] dark:text-[#60a5fa]">
+                      <Lock className="h-3 w-3" />
+                      Hidden contact unlocked
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setChatSearch('')}
+                      className="text-[11px] font-semibold text-[#64748b] hover:text-[#0f172a] dark:hover:text-white cursor-pointer"
+                    >
+                      Lock again
+                    </button>
+                  </div>
+                  {unlockedHiddenChatEntries.map(({ entry, existingChat, userProfile }) => {
+                    const online = isUserActivelyOnline(userProfile);
+                    return (
+                      <div
+                        key={entry.contactUid}
+                        className="flex items-center gap-2.5 rounded-xl bg-white/85 dark:bg-[#0d1826]/90 px-2.5 py-2"
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPhotoTarget({
+                              name: userProfile.displayName,
+                              src: userProfile.photoURL,
+                              subtitle: `@${userProfile.username || 'nfl_user'}`,
+                            })
+                          }
+                          aria-label={`View ${userProfile.displayName} photo`}
+                          className="shrink-0 rounded-full cursor-pointer"
+                        >
+                          <Avatar
+                            name={userProfile.displayName}
+                            src={userProfile.photoURL}
+                            size="md"
+                            online={online}
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setNathanAiOpen(false);
+                            if (existingChat) {
+                              setActiveChatId(existingChat.id);
+                            } else {
+                              await handleStartDirect(userProfile);
+                            }
+                            setChatSearch('');
+                          }}
+                          className="min-w-0 flex-1 text-left cursor-pointer"
+                        >
+                          <p className="truncate text-sm font-semibold text-[#0f172a] dark:text-white">
+                            {userProfile.displayName}
+                          </p>
+                          <p className="truncate text-xs text-[#64748b] dark:text-[#94a3b8]">
+                            {existingChat?.lastMessageText || 'Tap to open hidden chat'}
+                          </p>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleUnhideContactByUid(entry.contactUid)}
+                          title="Unhide contact"
+                          aria-label={`Unhide ${userProfile.displayName}`}
+                          className="flex h-9 w-9 items-center justify-center rounded-lg text-[#64748b] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                        >
+                          <Eye className="h-4 w-4" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
               {filteredChats.length === 0 ? (
-                <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
-                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[#1d6feb]/10 text-[#1d6feb]">
-                    {chatFilter === 'archived' ? (
-                      <Archive className="h-5 w-5" />
-                    ) : (
-                      <MessageSquare className="h-5 w-5" />
+                unlockedHiddenChatEntries.length === 0 && (
+                  <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
+                    <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[#1d6feb]/10 text-[#1d6feb]">
+                      {chatFilter === 'archived' ? (
+                        <Archive className="h-5 w-5" />
+                      ) : (
+                        <MessageSquare className="h-5 w-5" />
+                      )}
+                    </div>
+                    <p className="mt-3 text-sm font-semibold text-[#0f172a] dark:text-white">
+                      {chatFilter === 'archived'
+                        ? 'No archived chats'
+                        : chatSearch
+                          ? 'No matching chats'
+                          : 'No conversations yet'}
+                    </p>
+                    {chatFilter === 'all' && !chatSearch && (
+                      <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleStartDirect(me)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#1d6feb] hover:bg-[#1558c4] px-3.5 py-2 text-xs font-semibold text-white cursor-pointer"
+                        >
+                          <Bookmark className="h-3.5 w-3.5" />
+                          Note to self
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setInviteOpen(true)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#f1f5f9] dark:bg-[#152334] px-3.5 py-2 text-xs font-semibold text-[#0f172a] dark:text-white cursor-pointer"
+                        >
+                          <Share2 className="h-3.5 w-3.5" />
+                          Invite friends
+                        </button>
+                      </div>
                     )}
                   </div>
-                  <p className="mt-3 text-sm font-semibold text-[#0f172a] dark:text-white">
-                    {chatFilter === 'archived'
-                      ? 'No archived chats'
-                      : chatSearch
-                        ? 'No matching chats'
-                        : 'No conversations yet'}
-                  </p>
-                  {chatFilter === 'all' && !chatSearch && (
-                    <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleStartDirect(me)}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#1d6feb] hover:bg-[#1558c4] px-3.5 py-2 text-xs font-semibold text-white cursor-pointer"
-                      >
-                        <Bookmark className="h-3.5 w-3.5" />
-                        Note to self
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setInviteOpen(true)}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#f1f5f9] dark:bg-[#152334] px-3.5 py-2 text-xs font-semibold text-[#0f172a] dark:text-white cursor-pointer"
-                      >
-                        <Share2 className="h-3.5 w-3.5" />
-                        Invite friends
-                      </button>
-                    </div>
-                  )}
-                </div>
+                )
               ) : (
                 <div className="space-y-0.5">
                   {filteredChats.map((chat) => {
@@ -1058,28 +1247,54 @@ function NflApp() {
                     const online = isUserActivelyOnline(meta.otherUser);
 
                     return (
-                      <button
+                      <div
                         key={chat.id}
-                        type="button"
-                        onClick={() => {
-                          setNathanAiOpen(false);
-                          setActiveChatId(chat.id);
-                        }}
-                        className={`flex w-full items-center gap-3 rounded-xl px-2.5 py-2.5 text-left transition-colors cursor-pointer ${
+                        className={`flex w-full items-center gap-3 rounded-xl px-2.5 py-2.5 transition-colors ${
                           selected
                             ? 'bg-[#dbeafe]/70 dark:bg-[#152334]'
                             : 'hover:bg-[#f1f5f9] dark:hover:bg-[#152334]/60'
                         }`}
                       >
-                        <Avatar
-                          name={meta.title}
-                          src={meta.avatarURL}
-                          size="lg"
-                          isGroup={chat.type === 'group'}
-                          isSelf={meta.isSelf}
-                          online={online}
-                        />
-                        <div className="min-w-0 flex-1 border-b border-black/5 dark:border-white/5 pb-2.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!meta.isSelf) {
+                              setPhotoTarget({
+                                name: meta.title,
+                                src: meta.avatarURL,
+                                subtitle:
+                                  chat.type === 'group'
+                                    ? `${chat.memberIds.length} member${chat.memberIds.length === 1 ? '' : 's'}`
+                                    : meta.otherUser?.username
+                                      ? `@${meta.otherUser.username}`
+                                      : undefined,
+                                isGroup: chat.type === 'group',
+                              });
+                            } else {
+                              setNathanAiOpen(false);
+                              setActiveChatId(chat.id);
+                            }
+                          }}
+                          aria-label={meta.isSelf ? meta.title : `View ${meta.title} photo`}
+                          className="shrink-0 rounded-full cursor-pointer"
+                        >
+                          <Avatar
+                            name={meta.title}
+                            src={meta.avatarURL}
+                            size="lg"
+                            isGroup={chat.type === 'group'}
+                            isSelf={meta.isSelf}
+                            online={online}
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNathanAiOpen(false);
+                            setActiveChatId(chat.id);
+                          }}
+                          className="min-w-0 flex-1 text-left border-b border-black/5 dark:border-white/5 pb-2.5 cursor-pointer"
+                        >
                           <div className="flex items-center justify-between gap-2">
                             <p className="truncate text-[15px] font-semibold text-[#0f172a] dark:text-white">
                               {meta.title}
@@ -1112,8 +1327,8 @@ function NflApp() {
                               )}
                             </div>
                           </div>
-                        </div>
-                      </button>
+                        </button>
+                      </div>
                     );
                   })}
                   {chats.length >= chatLimit && (
@@ -1155,13 +1370,22 @@ function NflApp() {
               onStartDirect={handleStartDirect}
               onStartCall={handleStartCallFromContacts}
               onOpenInvite={() => setInviteOpen(true)}
+              onViewProfilePhoto={setPhotoTarget}
+              onHideContact={setHideTarget}
+              onUnhideContact={handleUnhideContactUser}
             />
           </div>
         )}
 
         {tab === 'status' && (
           <div className="flex-1 overflow-hidden pb-16 md:pb-0">
-            <StatusPanel me={me} statuses={statuses} usersById={usersById} />
+            <StatusPanel
+              me={me}
+              statuses={statuses}
+              usersById={usersById}
+              savedContacts={savedContacts}
+              onViewProfilePhoto={setPhotoTarget}
+            />
           </div>
         )}
 
@@ -1171,7 +1395,9 @@ function NflApp() {
               me={me}
               calls={calls}
               usersById={usersById}
+              savedContacts={savedContacts}
               onStartCall={handleStartCall}
+              onViewProfilePhoto={setPhotoTarget}
             />
           </div>
         )}
@@ -1182,6 +1408,8 @@ function NflApp() {
               me={me}
               privateInfo={privateInfo}
               blockedUsers={blockedUsers}
+              savedContacts={savedContacts}
+              usersById={usersById}
               themeId={themeId}
               e2eeReady={e2eeReady}
               onChangeTheme={handleSelectTheme}
@@ -1190,6 +1418,9 @@ function NflApp() {
                 setPrivateInfo((prev) => (prev ? { ...prev, ...patch } : prev))
               }
               onOpenInvite={() => setInviteOpen(true)}
+              onViewProfilePhoto={setPhotoTarget}
+              onUnhideContact={handleUnhideContactByUid}
+              onStartDirect={handleStartDirect}
               onSignOut={handleSignOut}
             />
           </div>
@@ -1237,10 +1468,14 @@ function NflApp() {
             messages={messages}
             members={activeMembers}
             usersById={usersById}
+            savedContacts={savedContacts}
             readReceiptsEnabled={privateInfo.readReceipts}
             onBack={() => setActiveChatId(null)}
             onStartCall={handleStartCall}
             onForwardMessage={handleForwardMessage}
+            onViewProfilePhoto={setPhotoTarget}
+            onHideContact={setHideTarget}
+            onUnhideContact={handleUnhideContactUser}
           />
         ) : nathanAiOpen ? (
           <NathanAiPanel me={me} onBack={() => setNathanAiOpen(false)} />
@@ -1300,6 +1535,7 @@ function NflApp() {
         <NewChatModal
           me={me}
           directory={directory}
+          savedContacts={savedContacts}
           onClose={() => setNewChatOpen(false)}
           onStartDirect={handleStartDirect}
           onCreateGroup={handleCreateGroup}
@@ -1343,6 +1579,16 @@ function NflApp() {
               peer: activeCall.peer,
             });
           }}
+        />
+      )}
+
+      <ProfilePhotoViewerModal target={photoTarget} onClose={() => setPhotoTarget(null)} />
+
+      {hideTarget && (
+        <HideContactModal
+          user={hideTarget}
+          onConfirm={handleConfirmHideContact}
+          onClose={() => setHideTarget(null)}
         />
       )}
       </div>

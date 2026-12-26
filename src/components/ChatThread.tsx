@@ -7,6 +7,8 @@ import {
   Check,
   CheckCheck,
   Copy,
+  Eye,
+  EyeOff,
   FileText,
   Film,
   Forward,
@@ -70,12 +72,14 @@ import type {
   CallMode,
   ChatDoc,
   ChatMemberDoc,
+  ContactEntry,
   MessageDoc,
   UserProfile,
 } from '../lib/types';
 import { Avatar } from './Avatar';
 import { FounderBadge } from './FounderBadge';
 import { MessageMedia } from './MessageMedia';
+import type { ProfilePhotoTarget } from './ProfilePhotoViewerModal';
 import { ViewOnceModal } from './ViewOnceModal';
 import { VoiceNotePlayer } from './VoiceNotePlayer';
 
@@ -87,10 +91,14 @@ interface ChatThreadProps {
   messages: MessageDoc[];
   members: Record<string, ChatMemberDoc>;
   usersById: Record<string, UserProfile>;
+  savedContacts: Record<string, ContactEntry>;
   readReceiptsEnabled: boolean;
   onBack: () => void;
   onStartCall: (peer: UserProfile, chatId: string, mode: CallMode) => void;
   onForwardMessage: (targetChatId: string, msg: MessageDoc, resolvedText: string) => Promise<void>;
+  onViewProfilePhoto: (target: ProfilePhotoTarget) => void;
+  onHideContact: (user: UserProfile) => void;
+  onUnhideContact: (user: UserProfile) => Promise<void>;
 }
 
 export const ChatThread: React.FC<ChatThreadProps> = ({
@@ -101,10 +109,14 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   messages,
   members,
   usersById,
+  savedContacts,
   readReceiptsEnabled,
   onBack,
   onStartCall,
   onForwardMessage,
+  onViewProfilePhoto,
+  onHideContact,
+  onUnhideContact,
 }) => {
   const [draft, setDraft] = useState('');
   const [replyTo, setReplyTo] = useState<MessageDoc | null>(null);
@@ -129,8 +141,9 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   const [viewOnceMode, setViewOnceMode] = useState(false);
   const [openViewOnceMsg, setOpenViewOnceMsg] = useState<MessageDoc | null>(null);
 
-  // Group Info & Admin Management state
+  // Group Info & Direct Contact Info state
   const [groupInfoOpen, setGroupInfoOpen] = useState(false);
+  const [directInfoOpen, setDirectInfoOpen] = useState(false);
   const [groupNameDraft, setGroupNameDraft] = useState(chat.name);
   const [groupDescDraft, setGroupDescDraft] = useState(chat.description);
   const [groupAvatarDraft, setGroupAvatarDraft] = useState(chat.avatarURL);
@@ -260,6 +273,8 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
     setGroupDescDraft(chat.description);
     setGroupAvatarDraft(chat.avatarURL);
     setAddMemberSearch('');
+    setGroupInfoOpen(false);
+    setDirectInfoOpen(false);
   }, [chat.id, chat.name, chat.description, chat.avatarURL]);
 
   useEffect(() => {
@@ -612,22 +627,46 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
           >
             <ArrowLeft className="h-5 w-5" />
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (chat.type === 'group') setGroupInfoOpen(true);
-            }}
-            className="flex items-center gap-3 min-w-0 text-left cursor-pointer"
-          >
-            <Avatar
-              name={meta.title}
-              src={meta.avatarURL}
-              size="sm"
-              isGroup={chat.type === 'group'}
-              isSelf={meta.isSelf}
-              online={otherIsOnline}
-            />
-            <div className="min-w-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => {
+                if (!meta.isSelf) {
+                  onViewProfilePhoto({
+                    name: meta.title,
+                    src: meta.avatarURL,
+                    subtitle:
+                      chat.type === 'group'
+                        ? `${chat.memberIds.length} member${chat.memberIds.length === 1 ? '' : 's'}`
+                        : meta.otherUser?.username
+                          ? `@${meta.otherUser.username}`
+                          : undefined,
+                    isGroup: chat.type === 'group',
+                  });
+                }
+              }}
+              aria-label={`View ${meta.title} profile picture`}
+              className={`shrink-0 rounded-full ${meta.isSelf ? '' : 'cursor-pointer'}`}
+            >
+              <Avatar
+                name={meta.title}
+                src={meta.avatarURL}
+                size="sm"
+                isGroup={chat.type === 'group'}
+                isSelf={meta.isSelf}
+                online={otherIsOnline}
+              />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (chat.type === 'group') setGroupInfoOpen(true);
+                else if (!meta.isSelf && meta.otherUser) setDirectInfoOpen(true);
+              }}
+              className={`min-w-0 text-left ${
+                chat.type === 'group' || (!meta.isSelf && meta.otherUser) ? 'cursor-pointer' : ''
+              }`}
+            >
               <div className="flex items-center gap-1.5">
                 <p className="truncate text-[15px] font-semibold text-[#0f172a] dark:text-white leading-tight">
                   {meta.title}
@@ -651,8 +690,8 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
               >
                 {subtitle}
               </p>
-            </div>
-          </button>
+            </button>
+          </div>
         </div>
 
         <div className="flex items-center gap-1 shrink-0 relative">
@@ -760,6 +799,33 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                 <Archive className="h-4 w-4 text-[#64748b]" />
                 {myMember?.archived ? 'Unarchive' : 'Archive chat'}
               </button>
+              {chat.type === 'direct' && !meta.isSelf && meta.otherUser && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    const peer = meta.otherUser!;
+                    if (savedContacts[peer.uid]?.hidden) {
+                      void onUnhideContact(peer);
+                    } else {
+                      onHideContact(peer);
+                    }
+                  }}
+                  className="flex w-full items-center gap-2.5 px-4 py-2.5 hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+                >
+                  {savedContacts[meta.otherUser.uid]?.hidden ? (
+                    <>
+                      <Eye className="h-4 w-4 text-[#1d6feb]" />
+                      Unhide contact
+                    </>
+                  ) : (
+                    <>
+                      <EyeOff className="h-4 w-4 text-[#64748b]" />
+                      Hide with number
+                    </>
+                  )}
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -1554,31 +1620,37 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
               </button>
             </div>
             <div className="max-h-72 overflow-y-auto thin-scroll p-2 space-y-0.5">
-              {allChats.map((target) => {
-                const tm = getChatDisplayMeta(target, me.uid, usersById);
-                return (
-                  <button
-                    key={target.id}
-                    type="button"
-                    onClick={async () => {
-                      await onForwardMessage(target.id, forwardMsg, getMessageDisplayText(forwardMsg));
-                      setForwardMsg(null);
-                    }}
-                    className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
-                  >
-                    <Avatar
-                      name={tm.title}
-                      src={tm.avatarURL}
-                      size="sm"
-                      isGroup={target.type === 'group'}
-                      isSelf={tm.isSelf}
-                    />
-                    <span className="truncate text-sm font-medium text-[#0f172a] dark:text-white">
-                      {tm.title}
-                    </span>
-                  </button>
-                );
-              })}
+              {allChats
+                .filter((target) => {
+                  if (target.type !== 'direct') return true;
+                  const otherId = target.memberIds.find((id) => id !== me.uid);
+                  return !otherId || !savedContacts[otherId]?.hidden;
+                })
+                .map((target) => {
+                  const tm = getChatDisplayMeta(target, me.uid, usersById);
+                  return (
+                    <button
+                      key={target.id}
+                      type="button"
+                      onClick={async () => {
+                        await onForwardMessage(target.id, forwardMsg, getMessageDisplayText(forwardMsg));
+                        setForwardMsg(null);
+                      }}
+                      className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+                    >
+                      <Avatar
+                        name={tm.title}
+                        src={tm.avatarURL}
+                        size="sm"
+                        isGroup={target.type === 'group'}
+                        isSelf={tm.isSelf}
+                      />
+                      <span className="truncate text-sm font-medium text-[#0f172a] dark:text-white">
+                        {tm.title}
+                      </span>
+                    </button>
+                  );
+                })}
             </div>
           </div>
         </div>
@@ -1663,12 +1735,25 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                     const isSelfRow = uid === me.uid;
                     return (
                       <div key={uid} className="flex items-center gap-3">
-                        <Avatar
-                          name={u?.displayName || 'Member'}
-                          src={u?.photoURL || ''}
-                          size="sm"
-                          online={isUserActivelyOnline(u)}
-                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onViewProfilePhoto({
+                              name: isSelfRow ? me.displayName : u?.displayName || 'NFL Chatter Member',
+                              src: isSelfRow ? me.photoURL : u?.photoURL || '',
+                              subtitle: u?.username ? `@${u.username}` : undefined,
+                            })
+                          }
+                          aria-label={`View ${u?.displayName || 'Member'} photo`}
+                          className="shrink-0 rounded-full cursor-pointer"
+                        >
+                          <Avatar
+                            name={isSelfRow ? me.displayName : u?.displayName || 'Member'}
+                            src={isSelfRow ? me.photoURL : u?.photoURL || ''}
+                            size="sm"
+                            online={isUserActivelyOnline(u)}
+                          />
+                        </button>
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-sm font-medium text-[#0f172a] dark:text-white">
                             {isSelfRow ? `${me.displayName} (You)` : u?.displayName || 'NFL Chatter Member'}
@@ -1767,6 +1852,127 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                   </button>
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Direct Contact Info Modal */}
+      {directInfoOpen && chat.type === 'direct' && !meta.isSelf && meta.otherUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <div className="w-full max-w-sm overflow-hidden rounded-2xl bg-white dark:bg-[#0d1826] border border-black/10 dark:border-white/10 animate-sheet-up">
+            <div className="flex items-center justify-end px-4 pt-3">
+              <button
+                type="button"
+                onClick={() => setDirectInfoOpen(false)}
+                aria-label="Close contact info"
+                className="flex h-9 w-9 items-center justify-center rounded-lg text-[#64748b] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="px-6 pb-6 text-center">
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onViewProfilePhoto({
+                      name: meta.otherUser!.displayName,
+                      src: meta.otherUser!.photoURL,
+                      subtitle: `@${meta.otherUser!.username || 'nfl_user'}`,
+                    })
+                  }
+                  aria-label={`View ${meta.otherUser.displayName} full-screen photo`}
+                  className="rounded-full transition-transform hover:scale-[1.03] cursor-pointer"
+                >
+                  <Avatar
+                    name={meta.otherUser.displayName}
+                    src={meta.otherUser.photoURL}
+                    size="xl"
+                    online={otherIsOnline}
+                  />
+                </button>
+              </div>
+              <p className="mt-1.5 text-[11px] text-[#64748b] dark:text-[#94a3b8]">
+                Tap photo to view full screen
+              </p>
+              <div className="mt-2.5 flex items-center justify-center gap-2 flex-wrap">
+                <h3 className="text-xl font-bold text-[#0f172a] dark:text-white">
+                  {meta.otherUser.displayName}
+                </h3>
+                {meta.otherUser.isFounder && <FounderBadge />}
+              </div>
+              <p className="text-sm text-[#1d6feb] dark:text-[#60a5fa]">
+                @{meta.otherUser.username || 'nfl_user'}
+              </p>
+              <p className="mt-1 text-xs text-[#64748b] dark:text-[#94a3b8]">
+                {subtitle}
+              </p>
+
+              {meta.otherUser.about && (
+                <p className="mt-4 rounded-xl bg-[#f1f5f9] dark:bg-[#152334] px-4 py-3 text-sm text-[#334155] dark:text-[#cbd5e1]">
+                  {meta.otherUser.about}
+                </p>
+              )}
+
+              {meta.otherUser.showPhone && meta.otherUser.phone && (
+                <p className="mt-3 text-xs font-mono-tabular text-[#64748b] dark:text-[#94a3b8]">
+                  Phone: {meta.otherUser.phone}
+                </p>
+              )}
+
+              <div className="mt-5 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onStartCall(meta.otherUser!, chat.id, 'audio');
+                    setDirectInfoOpen(false);
+                  }}
+                  className="flex items-center justify-center gap-2 rounded-xl bg-[#f1f5f9] dark:bg-[#152334] hover:bg-black/10 dark:hover:bg-white/10 py-2.5 text-xs font-semibold text-[#0f172a] dark:text-white cursor-pointer"
+                >
+                  <Phone className="h-4 w-4 text-[#1d6feb] dark:text-[#60a5fa]" />
+                  Voice call
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onStartCall(meta.otherUser!, chat.id, 'video');
+                    setDirectInfoOpen(false);
+                  }}
+                  className="flex items-center justify-center gap-2 rounded-xl bg-[#f1f5f9] dark:bg-[#152334] hover:bg-black/10 dark:hover:bg-white/10 py-2.5 text-xs font-semibold text-[#0f172a] dark:text-white cursor-pointer"
+                >
+                  <Video className="h-4 w-4 text-[#f59e0b]" />
+                  Video call
+                </button>
+              </div>
+
+              <div className="mt-4 border-t border-black/8 dark:border-white/8 pt-4">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = meta.otherUser!;
+                    setDirectInfoOpen(false);
+                    if (savedContacts[target.uid]?.hidden) {
+                      void onUnhideContact(target);
+                    } else {
+                      onHideContact(target);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1d6feb] dark:text-[#60a5fa] hover:underline cursor-pointer"
+                >
+                  {savedContacts[meta.otherUser.uid]?.hidden ? (
+                    <>
+                      <Eye className="h-3.5 w-3.5" />
+                      Unhide contact
+                    </>
+                  ) : (
+                    <>
+                      <EyeOff className="h-3.5 w-3.5" />
+                      Hide contact with number
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
           </div>
         </div>

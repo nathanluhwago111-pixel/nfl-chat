@@ -17,6 +17,7 @@ import {
   compressAvatarToDataUrl,
   directChatId,
   fileToDataUrl,
+  hashSecretCode,
   makeSafeId,
   safeAvatarUrl,
   safeExternalUrl,
@@ -389,10 +390,62 @@ export async function addContact(myUid: string, contactUid: string, nickname = '
     await setDoc(doc(db, 'users', myUid, 'contacts', contactUid), {
       contactUid,
       nickname: nickname.trim().slice(0, 60),
+      hidden: false,
+      secretHash: '',
       createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function hideContactWithCode(
+  myUid: string,
+  contactUid: string,
+  nickname: string,
+  rawSecretCode: string,
+  alreadyExists: boolean
+): Promise<void> {
+  const secretHash = hashSecretCode(myUid, rawSecretCode);
+  if (!secretHash) {
+    throw new Error('Enter a secret number with at least 3 digits or characters.');
+  }
+  const path = `users/${myUid}/contacts/${contactUid}`;
+  const cleanNickname = nickname.trim().slice(0, 60);
+  try {
+    if (alreadyExists) {
+      await updateDoc(doc(db, 'users', myUid, 'contacts', contactUid), {
+        nickname: cleanNickname,
+        hidden: true,
+        secretHash,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'users', myUid, 'contacts', contactUid), {
+        contactUid,
+        nickname: cleanNickname,
+        hidden: true,
+        secretHash,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function unhideContact(myUid: string, contactUid: string): Promise<void> {
+  const path = `users/${myUid}/contacts/${contactUid}`;
+  try {
+    await updateDoc(doc(db, 'users', myUid, 'contacts', contactUid), {
+      hidden: false,
+      secretHash: '',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 

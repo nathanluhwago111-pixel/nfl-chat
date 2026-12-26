@@ -25,13 +25,16 @@ import {
   validateAudioFile,
   validateVideoFile,
 } from '../lib/media';
-import type { StatusDoc, StatusType, UserProfile } from '../lib/types';
+import type { ContactEntry, StatusDoc, StatusType, UserProfile } from '../lib/types';
 import { Avatar } from './Avatar';
+import type { ProfilePhotoTarget } from './ProfilePhotoViewerModal';
 
 interface StatusPanelProps {
   me: UserProfile;
   statuses: StatusDoc[];
   usersById: Record<string, UserProfile>;
+  savedContacts: Record<string, ContactEntry>;
+  onViewProfilePhoto: (target: ProfilePhotoTarget) => void;
 }
 
 interface StatusGroup {
@@ -44,7 +47,13 @@ interface StatusGroup {
 
 const EQ_BAR_HEIGHTS = [16, 28, 42, 34, 52, 26, 46, 38, 22, 48, 30, 18];
 
-export const StatusPanel: React.FC<StatusPanelProps> = ({ me, statuses, usersById }) => {
+export const StatusPanel: React.FC<StatusPanelProps> = ({
+  me,
+  statuses,
+  usersById,
+  savedContacts,
+  onViewProfilePhoto,
+}) => {
   const [composerOpen, setComposerOpen] = useState(false);
   const [composeMode, setComposeMode] = useState<StatusType>('text');
   const [caption, setCaption] = useState('');
@@ -115,7 +124,7 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ me, statuses, usersByI
     for (const s of activeStatuses) {
       if (s.userId === me.uid) {
         mine.push(s);
-      } else {
+      } else if (!savedContacts[s.userId]?.hidden) {
         const list = byUser.get(s.userId) || [];
         list.push(s);
         byUser.set(s.userId, list);
@@ -138,7 +147,7 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ me, statuses, usersByI
     });
     groups.sort((a, b) => Number(b.hasUnseen) - Number(a.hasUnseen));
     return { myStatuses: mine, otherGroups: groups };
-  }, [activeStatuses, me.uid]);
+  }, [activeStatuses, me.uid, savedContacts]);
 
   const openViewer = (group: StatusGroup) => {
     setViewerGroup(group);
@@ -356,6 +365,25 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ me, statuses, usersByI
         <div className="flex items-center gap-3 rounded-xl px-2 py-2.5 hover:bg-black/5 dark:hover:bg-white/5 transition-colors">
           <button
             type="button"
+            onClick={() =>
+              onViewProfilePhoto({
+                name: me.displayName,
+                src: me.photoURL,
+                subtitle: `@${me.username || 'nfl_user'}`,
+              })
+            }
+            aria-label="View my profile picture"
+            className="shrink-0 rounded-full cursor-pointer"
+          >
+            <Avatar
+              name={me.displayName}
+              src={me.photoURL}
+              size="lg"
+              ring={myStatuses.length > 0 ? 'unseen' : 'none'}
+            />
+          </button>
+          <button
+            type="button"
             onClick={() => {
               if (myStatuses.length > 0) {
                 openViewer({
@@ -371,12 +399,6 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ me, statuses, usersByI
             }}
             className="flex flex-1 items-center gap-3 text-left min-w-0 cursor-pointer"
           >
-            <Avatar
-              name={me.displayName}
-              src={me.photoURL}
-              size="lg"
-              ring={myStatuses.length > 0 ? 'unseen' : 'none'}
-            />
             <div className="min-w-0 flex-1">
               <p className="truncate text-[15px] font-medium text-[#111b21] dark:text-[#e9edef]">
                 My status
@@ -415,27 +437,41 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ me, statuses, usersByI
             {otherGroups.map((group) => {
               const latest = group.items[group.items.length - 1];
               return (
-                <button
+                <div
                   key={group.userId}
-                  type="button"
-                  onClick={() => openViewer(group)}
-                  className="flex w-full items-center gap-3 rounded-xl px-2 py-2.5 text-left hover:bg-black/5 dark:hover:bg-white/5 transition-colors cursor-pointer"
+                  className="flex w-full items-center gap-3 rounded-xl px-2 py-2.5 hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
                 >
-                  <Avatar
-                    name={group.userName}
-                    src={group.userPhotoURL}
-                    size="lg"
-                    ring={group.hasUnseen ? 'unseen' : 'seen'}
-                  />
-                  <div className="min-w-0 flex-1 border-b border-black/6 dark:border-white/6 pb-2.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onViewProfilePhoto({
+                        name: group.userName,
+                        src: group.userPhotoURL,
+                      })
+                    }
+                    aria-label={`View ${group.userName} photo`}
+                    className="shrink-0 rounded-full cursor-pointer"
+                  >
+                    <Avatar
+                      name={group.userName}
+                      src={group.userPhotoURL}
+                      size="lg"
+                      ring={group.hasUnseen ? 'unseen' : 'seen'}
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openViewer(group)}
+                    className="min-w-0 flex-1 text-left border-b border-black/6 dark:border-white/6 pb-2.5 cursor-pointer"
+                  >
                     <p className="truncate text-[15px] font-medium text-[#111b21] dark:text-[#e9edef]">
                       {group.userName}
                     </p>
                     <p className="truncate text-[13px] text-[#667781] dark:text-[#8696a0]">
                       {typeLabel(latest.type)} · {formatRelativeTime(latest.createdAt?.toDate?.() || null)}
                     </p>
-                  </div>
-                </button>
+                  </button>
+                </div>
               );
             })}
           </div>
@@ -797,7 +833,19 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ me, statuses, usersByI
               </div>
               <div className="mt-3 flex items-center justify-between text-white">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <Avatar name={viewerGroup.userName} src={viewerGroup.userPhotoURL} size="sm" />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onViewProfilePhoto({
+                        name: viewerGroup.userId === me.uid ? me.displayName : viewerGroup.userName,
+                        src: viewerGroup.userPhotoURL,
+                      })
+                    }
+                    aria-label="View profile picture"
+                    className="shrink-0 rounded-full cursor-pointer"
+                  >
+                    <Avatar name={viewerGroup.userName} src={viewerGroup.userPhotoURL} size="sm" />
+                  </button>
                   <div className="min-w-0">
                     <p className="truncate text-sm font-medium">{viewerGroup.userName}</p>
                     <p className="text-[11px] text-white/75">
@@ -991,11 +1039,24 @@ export const StatusPanel: React.FC<StatusPanelProps> = ({ me, statuses, usersByI
                             return (
                               <div key={uid} className="flex items-center justify-between gap-2 px-1.5 py-1">
                                 <div className="flex items-center gap-2 min-w-0">
-                                  <Avatar
-                                    name={viewer?.displayName || 'Member'}
-                                    src={viewer?.photoURL || ''}
-                                    size="sm"
-                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onViewProfilePhoto({
+                                        name: viewer?.displayName || 'NFL Chatter Member',
+                                        src: viewer?.photoURL || '',
+                                        subtitle: viewer?.username ? `@${viewer.username}` : undefined,
+                                      })
+                                    }
+                                    aria-label={`View ${viewer?.displayName || 'Member'} photo`}
+                                    className="shrink-0 rounded-full cursor-pointer"
+                                  >
+                                    <Avatar
+                                      name={viewer?.displayName || 'Member'}
+                                      src={viewer?.photoURL || ''}
+                                      size="sm"
+                                    />
+                                  </button>
                                   <div className="min-w-0">
                                     <p className="truncate text-xs font-semibold text-white">
                                       {viewer?.displayName || 'NFL Chatter Member'}

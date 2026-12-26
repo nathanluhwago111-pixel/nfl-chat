@@ -38,7 +38,10 @@ export interface UserPrivateInfo {
 export interface ContactEntry {
   contactUid: string;
   nickname: string;
+  hidden?: boolean;
+  secretHash?: string;
   createdAt: Timestamp | null;
+  updatedAt?: Timestamp | null;
 }
 
 export interface BlockedEntry {

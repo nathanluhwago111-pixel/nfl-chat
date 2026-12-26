@@ -359,3 +359,31 @@ export const STATUS_COLORS = [
   '#7c2d12',
   '#334155',
 ];
+
+export function normalizeSecretCode(raw: string): string {
+  return raw.replace(/[\s\-()]/g, '').trim();
+}
+
+export function isSecretCodeValid(raw: string): boolean {
+  const clean = normalizeSecretCode(raw);
+  return clean.length >= 3 && clean.length <= 24;
+}
+
+export function hashSecretCode(ownerUid: string, rawCode: string): string {
+  const clean = normalizeSecretCode(rawCode);
+  if (clean.length < 3 || !ownerUid) return '';
+  const input = `${ownerUid}::nfl_vault::${clean}`;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  let h3 = 0x243f6a88;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + (i * 17);
+    h2 = Math.imul(h2, 0x85ebca6b);
+    h3 = Math.imul(h3 ^ (ch << (i % 7)), 0xc2b2ae35);
+  }
+  const toHex = (n: number) => (n >>> 0).toString(16).padStart(8, '0');
+  return `v1_${toHex(h1)}${toHex(h2)}${toHex(h3)}`;
+}

@@ -44,12 +44,15 @@
     },
     "ContactEntry": {
       "title": "ContactEntry",
-      "description": "Saved contact reference in a user's private contacts subcollection.",
+      "description": "Saved contact reference in a user's private contacts subcollection, with optional secret-number hiding.",
       "type": "object",
       "properties": {
         "contactUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "nickname": { "type": "string", "maxLength": 60 },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "hidden": { "type": "boolean" },
+        "secretHash": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["contactUid", "nickname", "createdAt"]
     },

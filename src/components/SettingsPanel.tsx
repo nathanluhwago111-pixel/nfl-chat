@@ -9,9 +9,13 @@ import {
   Bell,
   Camera,
   Check,
+  Eye,
+  EyeOff,
   KeyRound,
   Loader2,
+  Lock,
   LogOut,
+  MessageSquare,
   Palette,
   Share2,
   ShieldCheck,
@@ -26,23 +30,34 @@ import {
   updateUserProfileDetails,
   uploadProfileAvatar,
 } from '../lib/chatService';
-import { playNotificationChime, safeAvatarUrl, sanitizeUsername } from '../lib/media';
+import {
+  hashSecretCode,
+  playNotificationChime,
+  safeAvatarUrl,
+  sanitizeUsername,
+} from '../lib/media';
 import { APP_THEMES, type AppTheme } from '../lib/themes';
-import type { BlockedEntry, UserPrivateInfo, UserProfile } from '../lib/types';
+import type { BlockedEntry, ContactEntry, UserPrivateInfo, UserProfile } from '../lib/types';
 import { Avatar } from './Avatar';
 import { FounderBadge } from './FounderBadge';
 import { PWAInstallButton } from './InstallAppGuide';
+import type { ProfilePhotoTarget } from './ProfilePhotoViewerModal';
 
 interface SettingsPanelProps {
   me: UserProfile;
   privateInfo: UserPrivateInfo;
   blockedUsers: Record<string, BlockedEntry>;
+  savedContacts: Record<string, ContactEntry>;
+  usersById: Record<string, UserProfile>;
   themeId: string;
   e2eeReady: boolean;
   onChangeTheme: (theme: AppTheme) => void;
   onProfileUpdated: (patch: Partial<UserProfile>) => void;
   onPrivateUpdated: (patch: Partial<UserPrivateInfo>) => void;
   onOpenInvite: () => void;
+  onViewProfilePhoto: (target: ProfilePhotoTarget) => void;
+  onUnhideContact: (uid: string) => Promise<void>;
+  onStartDirect?: (user: UserProfile) => Promise<void>;
   onSignOut: () => Promise<void>;
 }
 
@@ -50,12 +65,17 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   me,
   privateInfo,
   blockedUsers,
+  savedContacts,
+  usersById,
   themeId,
   e2eeReady,
   onChangeTheme,
   onProfileUpdated,
   onPrivateUpdated,
   onOpenInvite,
+  onViewProfilePhoto,
+  onUnhideContact,
+  onStartDirect,
   onSignOut,
 }) => {
   const [themeFilter, setThemeFilter] = useState<'all' | 'wallpapers' | 'dark' | 'light'>('all');
@@ -87,6 +107,17 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
   // Email verification state
   const [verifySent, setVerifySent] = useState(false);
+
+  // Hidden contacts vault unlock state
+  const [vaultCode, setVaultCode] = useState('');
+  const [showVaultCode, setShowVaultCode] = useState(false);
+  const [vaultBusyUid, setVaultBusyUid] = useState('');
+
+  const hiddenEntries = Object.values(savedContacts).filter((c) => c.hidden);
+  const vaultProbeHash = hashSecretCode(me.uid, vaultCode);
+  const unlockedHiddenEntries = vaultProbeHash
+    ? hiddenEntries.filter((c) => c.secretHash === vaultProbeHash)
+    : [];
 
   const currentAuthUser = auth.currentUser;
   const hasPasswordProvider = Boolean(
@@ -243,7 +274,21 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
       <div className="space-y-2.5">
         <div className="flex items-center gap-4">
           <div className="relative shrink-0">
-            <Avatar name={displayName || me.displayName} src={photoURL} size="xl" online />
+            <button
+              type="button"
+              onClick={() =>
+                onViewProfilePhoto({
+                  name: displayName || me.displayName,
+                  src: photoURL || me.photoURL,
+                  subtitle: `@${me.username || 'nfl_user'}`,
+                })
+              }
+              title="View full-screen profile picture"
+              aria-label="View full-screen profile picture"
+              className="rounded-full transition-transform hover:scale-[1.03] cursor-pointer"
+            >
+              <Avatar name={displayName || me.displayName} src={photoURL} size="xl" online />
+            </button>
             <input
               ref={avatarInputRef}
               type="file"
@@ -625,6 +670,114 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           </form>
         )}
       </div>
+
+      {/* Hidden Contacts Vault */}
+      {hiddenEntries.length > 0 && (
+        <div className="space-y-3 border-t border-black/8 dark:border-white/8 pt-5">
+          <div className="flex items-center justify-between gap-2">
+            <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1d6feb] dark:text-[#60a5fa]">
+              <Lock className="h-3.5 w-3.5" />
+              Hidden contacts ({hiddenEntries.length})
+            </p>
+            {vaultCode && (
+              <button
+                type="button"
+                onClick={() => setVaultCode('')}
+                className="text-[11px] font-semibold text-[#64748b] hover:text-[#0f172a] dark:hover:text-white cursor-pointer"
+              >
+                Lock again
+              </button>
+            )}
+          </div>
+          <p className="text-xs text-[#64748b] dark:text-[#94a3b8]">
+            Enter a contact&apos;s secret number below (or in the Chats/Contacts search bar) to reveal them.
+          </p>
+          <div className="relative">
+            <input
+              type={showVaultCode ? 'text' : 'password'}
+              inputMode="numeric"
+              value={vaultCode}
+              onChange={(e) => setVaultCode(e.target.value.slice(0, 24))}
+              placeholder="Enter secret number..."
+              className="w-full rounded-xl bg-[#f1f5f9] dark:bg-[#152334] pl-3.5 pr-11 py-2 text-sm text-[#0f172a] dark:text-white placeholder-[#64748b] focus:outline-none focus:ring-2 focus:ring-[#1d6feb]"
+            />
+            <button
+              type="button"
+              onClick={() => setShowVaultCode((s) => !s)}
+              aria-label={showVaultCode ? 'Hide secret number' : 'Show secret number'}
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 flex h-8 w-8 items-center justify-center rounded-lg text-[#64748b] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+            >
+              {showVaultCode ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+            </button>
+          </div>
+          {unlockedHiddenEntries.length > 0 && (
+            <div className="space-y-1.5 pt-1">
+              {unlockedHiddenEntries.map((entry) => {
+                const profile = usersById[entry.contactUid];
+                const displayLabel = profile?.displayName || entry.nickname || 'Hidden contact';
+                return (
+                  <div
+                    key={entry.contactUid}
+                    className="flex items-center gap-2.5 rounded-xl bg-[#f1f5f9] dark:bg-[#152334] px-3 py-2"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onViewProfilePhoto({
+                          name: displayLabel,
+                          src: profile?.photoURL || '',
+                          subtitle: profile?.username ? `@${profile.username}` : 'Hidden contact',
+                        })
+                      }
+                      aria-label={`View ${displayLabel} photo`}
+                      className="shrink-0 rounded-full cursor-pointer"
+                    >
+                      <Avatar name={displayLabel} src={profile?.photoURL || ''} size="sm" />
+                    </button>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-xs font-semibold text-[#0f172a] dark:text-white">
+                        {displayLabel}
+                      </p>
+                      <p className="truncate text-[11px] text-[#64748b] dark:text-[#94a3b8]">
+                        {profile?.username ? `@${profile.username}` : 'Saved contact'}
+                      </p>
+                    </div>
+                    {profile && onStartDirect && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setVaultCode('');
+                          void onStartDirect(profile);
+                        }}
+                        aria-label={`Chat with ${displayLabel}`}
+                        className="flex h-8 w-8 items-center justify-center rounded-lg text-[#1d6feb] hover:bg-[#1d6feb]/10 cursor-pointer"
+                      >
+                        <MessageSquare className="h-4 w-4" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={vaultBusyUid === entry.contactUid}
+                      onClick={async () => {
+                        setVaultBusyUid(entry.contactUid);
+                        try {
+                          await onUnhideContact(entry.contactUid);
+                        } finally {
+                          setVaultBusyUid('');
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-white dark:bg-[#0d1826] px-2.5 py-1 text-[11px] font-semibold text-[#1d6feb] hover:opacity-90 cursor-pointer disabled:opacity-50"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      Unhide
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Blocked Users Management */}
       {Object.keys(blockedUsers).length > 0 && (

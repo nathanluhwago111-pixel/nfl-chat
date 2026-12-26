@@ -124,10 +124,13 @@ service cloud.firestore {
 
     function isValidContact(data) {
       return data.keys().hasAll(['contactUid', 'nickname', 'createdAt'])
-        && data.keys().hasOnly(['contactUid', 'nickname', 'createdAt'])
+        && data.keys().hasOnly(['contactUid', 'nickname', 'hidden', 'secretHash', 'createdAt', 'updatedAt'])
         && isValidId(data.contactUid)
         && isValidStr(data.nickname, 0, 60)
-        && data.createdAt is timestamp;
+        && (!('hidden' in data) || data.hidden is bool)
+        && (!('secretHash' in data) || isValidStr(data.secretHash, 0, 128))
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
     function isValidChat(data) {
@@ -372,7 +375,7 @@ service cloud.firestore {
           ]);
       }
 
-      // Owner-only saved contacts
+      // Owner-only saved contacts (supports secret-number hiding)
       match /contacts/{contactUid} {
         allow get: if isSignedIn() && isValidId(userId) && isValidId(contactUid) && request.auth.uid == userId;
         allow list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId && request.query.limit != null && request.query.limit <= 100;
@@ -382,7 +385,17 @@ service cloud.firestore {
           && request.auth.uid == userId
           && isValidContact(incoming())
           && incoming().contactUid == contactUid
-          && incoming().createdAt == request.time;
+          && incoming().createdAt == request.time
+          && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
+        allow update: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(contactUid)
+          && isValidContact(incoming())
+          && request.auth.uid == userId
+          && incoming().contactUid == existing().contactUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['nickname', 'hidden', 'secretHash', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(userId) && isValidId(contactUid) && request.auth.uid == userId;
       }
 

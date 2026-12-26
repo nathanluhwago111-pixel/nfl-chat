@@ -1,12 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { Bookmark, Check, Search, Users, X } from 'lucide-react';
-import { isUserActivelyOnline } from '../lib/media';
-import type { UserProfile } from '../lib/types';
+import { Bookmark, Check, Lock, Search, Users, X } from 'lucide-react';
+import { hashSecretCode, isUserActivelyOnline } from '../lib/media';
+import type { ContactEntry, UserProfile } from '../lib/types';
 import { Avatar } from './Avatar';
 
 interface NewChatModalProps {
   me: UserProfile;
   directory: UserProfile[];
+  savedContacts: Record<string, ContactEntry>;
   onClose: () => void;
   onStartDirect: (user: UserProfile) => Promise<void>;
   onCreateGroup: (
@@ -20,6 +21,7 @@ interface NewChatModalProps {
 export const NewChatModal: React.FC<NewChatModalProps> = ({
   me,
   directory,
+  savedContacts,
   onClose,
   onStartDirect,
   onCreateGroup,
@@ -33,10 +35,17 @@ export const NewChatModal: React.FC<NewChatModalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
-  const others = useMemo(() => {
+  const { others, unlockedHidden } = useMemo(() => {
     const q = search.trim().toLowerCase().replace(/^@/, '');
-    return directory
-      .filter((u) => u.uid !== me.uid)
+    const probeHash = hashSecretCode(me.uid, search);
+    const unlocked = probeHash
+      ? directory.filter((u) => {
+          const entry = savedContacts[u.uid];
+          return entry?.hidden && entry.secretHash === probeHash;
+        })
+      : [];
+    const list = directory
+      .filter((u) => u.uid !== me.uid && !savedContacts[u.uid]?.hidden)
       .filter(
         (u) =>
           !q ||
@@ -46,7 +55,8 @@ export const NewChatModal: React.FC<NewChatModalProps> = ({
           (u.about || '').toLowerCase().includes(q)
       )
       .sort((a, b) => Number(isUserActivelyOnline(b)) - Number(isUserActivelyOnline(a)));
-  }, [directory, me.uid, search]);
+    return { others: list, unlockedHidden: unlocked };
+  }, [directory, me.uid, search, savedContacts]);
 
   const toggleMember = (uid: string) => {
     setSelectedUids((prev) =>
@@ -175,13 +185,58 @@ export const NewChatModal: React.FC<NewChatModalProps> = ({
             </button>
           )}
 
-          {others.length === 0 ? (
-            <div className="px-4 py-8 text-center">
-              <Users className="mx-auto h-7 w-7 text-[#64748b]" />
-              <p className="mt-2 text-sm text-[#64748b] dark:text-[#94a3b8]">
-                No other registered users found yet. Invite friends using WhatsApp or SMS so they appear here.
+          {unlockedHidden.length > 0 && (
+            <div className="mb-2 rounded-xl border border-[#1d6feb]/30 bg-[#1d6feb]/8 p-2 space-y-1">
+              <p className="inline-flex items-center gap-1.5 px-1 text-[11px] font-semibold text-[#1d6feb] dark:text-[#60a5fa]">
+                <Lock className="h-3 w-3" />
+                Hidden contacts unlocked
               </p>
+              {unlockedHidden.map((user) => {
+                const online = isUserActivelyOnline(user);
+                return (
+                  <button
+                    key={user.uid}
+                    type="button"
+                    disabled={submitting}
+                    onClick={async () => {
+                      if (mode === 'group') {
+                        toggleMember(user.uid);
+                        return;
+                      }
+                      setSubmitting(true);
+                      try {
+                        await onStartDirect(user);
+                        onClose();
+                      } finally {
+                        setSubmitting(false);
+                      }
+                    }}
+                    className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left hover:bg-black/5 dark:hover:bg-white/5 transition-colors cursor-pointer"
+                  >
+                    <Avatar name={user.displayName} src={user.photoURL} size="md" online={online} />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[14.5px] font-semibold text-[#0f172a] dark:text-white">
+                        {user.displayName}
+                      </p>
+                      <p className="truncate text-xs text-[#64748b] dark:text-[#94a3b8]">
+                        @{user.username || 'nfl_user'} · Hidden contact
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
+          )}
+
+          {others.length === 0 ? (
+            unlockedHidden.length === 0 && (
+              <div className="px-4 py-8 text-center">
+                <Users className="mx-auto h-7 w-7 text-[#64748b]" />
+                <p className="mt-2 text-sm text-[#64748b] dark:text-[#94a3b8]">
+                  No other registered users found yet. Invite friends using WhatsApp or SMS so they appear here.
+                </p>
+              </div>
+            )
           ) : (
             <div className="mt-1 space-y-0.5">
               {others.map((user) => {
