@@ -1,0 +1,683 @@
+import React, { useRef, useState } from 'react';
+import {
+  EmailAuthProvider,
+  reauthenticateWithCredential,
+  sendEmailVerification,
+  updatePassword,
+} from 'firebase/auth';
+import {
+  Bell,
+  Camera,
+  Check,
+  KeyRound,
+  Loader2,
+  LogOut,
+  Palette,
+  Share2,
+  ShieldCheck,
+  Trash2,
+  Volume2,
+} from 'lucide-react';
+import { auth } from '../lib/firebase';
+import {
+  unblockUser,
+  updateUserPhotoURL,
+  updateUserPrivatePrefs,
+  updateUserProfileDetails,
+  uploadProfileAvatar,
+} from '../lib/chatService';
+import { playNotificationChime, safeAvatarUrl, sanitizeUsername } from '../lib/media';
+import { APP_THEMES, type AppTheme } from '../lib/themes';
+import type { BlockedEntry, UserPrivateInfo, UserProfile } from '../lib/types';
+import { Avatar } from './Avatar';
+import { FounderBadge } from './FounderBadge';
+import { PWAInstallButton } from './InstallAppGuide';
+
+interface SettingsPanelProps {
+  me: UserProfile;
+  privateInfo: UserPrivateInfo;
+  blockedUsers: Record<string, BlockedEntry>;
+  themeId: string;
+  e2eeReady: boolean;
+  onChangeTheme: (theme: AppTheme) => void;
+  onProfileUpdated: (patch: Partial<UserProfile>) => void;
+  onPrivateUpdated: (patch: Partial<UserPrivateInfo>) => void;
+  onOpenInvite: () => void;
+  onSignOut: () => Promise<void>;
+}
+
+export const SettingsPanel: React.FC<SettingsPanelProps> = ({
+  me,
+  privateInfo,
+  blockedUsers,
+  themeId,
+  e2eeReady,
+  onChangeTheme,
+  onProfileUpdated,
+  onPrivateUpdated,
+  onOpenInvite,
+  onSignOut,
+}) => {
+  const [themeFilter, setThemeFilter] = useState<'all' | 'wallpapers' | 'dark' | 'light'>('all');
+  const [displayName, setDisplayName] = useState(me.displayName);
+  const [username, setUsername] = useState(me.username || '');
+  const [phone, setPhone] = useState(privateInfo.phone || me.phone || '');
+  const [about, setAbout] = useState(me.about);
+  const [photoURL, setPhotoURL] = useState(me.photoURL);
+  const [showPhone, setShowPhone] = useState(me.showPhone);
+  const [showLastSeen, setShowLastSeen] = useState(me.showLastSeen);
+  const [discoverable, setDiscoverable] = useState(me.discoverable);
+
+  const [saving, setSaving] = useState(false);
+  const [savedNotice, setSavedNotice] = useState(false);
+  const [error, setError] = useState('');
+
+  // Avatar upload state
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [avatarNotice, setAvatarNotice] = useState('');
+  const [avatarError, setAvatarError] = useState('');
+
+  // Password change state
+  const [currentPw, setCurrentPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [pwMsg, setPwMsg] = useState('');
+  const [pwErr, setPwErr] = useState('');
+  const [pwSaving, setPwSaving] = useState(false);
+
+  // Email verification state
+  const [verifySent, setVerifySent] = useState(false);
+
+  const currentAuthUser = auth.currentUser;
+  const hasPasswordProvider = Boolean(
+    currentAuthUser?.providerData?.some((p) => p.providerId === 'password')
+  );
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setSavedNotice(false);
+    setSaving(true);
+    try {
+      await updateUserProfileDetails(me.uid, {
+        displayName,
+        username,
+        phone,
+        showPhone,
+        showLastSeen,
+        about,
+        photoURL,
+        discoverable,
+      });
+      const cleanName = displayName.trim().slice(0, 60);
+      const cleanUsername = sanitizeUsername(username) || sanitizeUsername(cleanName) || 'nfl_user';
+      onProfileUpdated({
+        displayName: cleanName,
+        displayNameLower: cleanName.toLowerCase(),
+        username: cleanUsername,
+        usernameLower: cleanUsername.toLowerCase(),
+        phone: showPhone ? phone.trim().slice(0, 24) : '',
+        showPhone,
+        showLastSeen,
+        about: about.trim().slice(0, 160),
+        photoURL: safeAvatarUrl(photoURL),
+        discoverable,
+      });
+      onPrivateUpdated({ phone: phone.trim().slice(0, 24) });
+      setSavedNotice(true);
+      window.setTimeout(() => setSavedNotice(false), 2200);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save profile.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAvatarFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setAvatarError('');
+    setAvatarNotice('');
+    setAvatarBusy(true);
+    try {
+      const nextUrl = await uploadProfileAvatar(me.uid, file);
+      setPhotoURL(nextUrl);
+      onProfileUpdated({ photoURL: nextUrl });
+      setAvatarNotice('Profile picture updated.');
+      window.setTimeout(() => setAvatarNotice(''), 2500);
+    } catch (err) {
+      setAvatarError(err instanceof Error ? err.message : 'Could not update profile picture.');
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
+  const handleRemoveAvatar = async () => {
+    if (!photoURL && !me.photoURL) return;
+    setAvatarError('');
+    setAvatarNotice('');
+    setAvatarBusy(true);
+    try {
+      await updateUserPhotoURL(me.uid, '');
+      setPhotoURL('');
+      onProfileUpdated({ photoURL: '' });
+      setAvatarNotice('Profile picture removed.');
+      window.setTimeout(() => setAvatarNotice(''), 2500);
+    } catch (err) {
+      setAvatarError(err instanceof Error ? err.message : 'Could not remove profile picture.');
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwErr('');
+    setPwMsg('');
+    if (!currentAuthUser || !currentAuthUser.email) return;
+    if (newPw.length < 6) {
+      setPwErr('New password must be at least 6 characters.');
+      return;
+    }
+    setPwSaving(true);
+    try {
+      const cred = EmailAuthProvider.credential(currentAuthUser.email, currentPw);
+      await reauthenticateWithCredential(currentAuthUser, cred);
+      await updatePassword(currentAuthUser, newPw);
+      setCurrentPw('');
+      setNewPw('');
+      setPwMsg('Password updated successfully.');
+    } catch (err) {
+      setPwErr(err instanceof Error ? err.message : 'Could not update password.');
+    } finally {
+      setPwSaving(false);
+    }
+  };
+
+  const handleToggleBrowserNotifications = async () => {
+    const next = !privateInfo.browserNotifications;
+    if (next && typeof Notification !== 'undefined' && Notification.permission !== 'granted') {
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') {
+        return;
+      }
+    }
+    onPrivateUpdated({ browserNotifications: next });
+    await updateUserPrivatePrefs(me.uid, { browserNotifications: next }).catch(() => {});
+  };
+
+  const handleToggleSound = async () => {
+    const next = !privateInfo.soundNotifications;
+    onPrivateUpdated({ soundNotifications: next });
+    if (next) playNotificationChime();
+    await updateUserPrivatePrefs(me.uid, { soundNotifications: next }).catch(() => {});
+  };
+
+  const handleToggleReadReceipts = async () => {
+    const next = !privateInfo.readReceipts;
+    onPrivateUpdated({ readReceipts: next });
+    await updateUserPrivatePrefs(me.uid, { readReceipts: next }).catch(() => {});
+  };
+
+  const handleSelectTheme = async (theme: AppTheme) => {
+    onChangeTheme(theme);
+    const mode = theme.isDark ? 'dark' : 'light';
+    onPrivateUpdated({ theme: mode });
+    await updateUserPrivatePrefs(me.uid, { theme: mode }).catch(() => {});
+  };
+
+  const filteredThemes = APP_THEMES.filter((t) =>
+    themeFilter === 'all'
+      ? true
+      : themeFilter === 'wallpapers'
+        ? Boolean(t.wallpaper)
+        : themeFilter === 'dark'
+          ? t.isDark
+          : !t.isDark
+  );
+
+  return (
+    <div className="flex-1 overflow-y-auto thin-scroll px-4 py-4 space-y-6">
+      {/* Header Card */}
+      <div className="space-y-2.5">
+        <div className="flex items-center gap-4">
+          <div className="relative shrink-0">
+            <Avatar name={displayName || me.displayName} src={photoURL} size="xl" online />
+            <input
+              ref={avatarInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp,image/gif"
+              className="hidden"
+              onChange={handleAvatarFileChange}
+            />
+            <button
+              type="button"
+              disabled={avatarBusy}
+              onClick={() => avatarInputRef.current?.click()}
+              title="Change profile picture"
+              aria-label="Change profile picture"
+              className="absolute -bottom-1 -right-1 flex h-8 w-8 items-center justify-center rounded-full bg-[#1d6feb] hover:bg-[#1558c4] text-white ring-2 ring-white dark:ring-[#0d1826] shadow-sm transition-colors cursor-pointer disabled:opacity-60"
+            >
+              {avatarBusy ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Camera className="h-4 w-4" />
+              )}
+            </button>
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h3 className="truncate text-lg font-bold text-[#0f172a] dark:text-white">
+                {me.displayName}
+              </h3>
+              {me.isFounder && <FounderBadge compact />}
+            </div>
+            <p className="truncate text-xs font-medium text-[#1d6feb] dark:text-[#60a5fa]">
+              @{me.username || 'nfl_user'}
+            </p>
+            <p className="truncate text-xs text-[#64748b] dark:text-[#94a3b8]">
+              {privateInfo.email || privateInfo.phone || 'Private account'}
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={avatarBusy}
+                onClick={() => avatarInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#1d6feb]/12 hover:bg-[#1d6feb]/20 px-2.5 py-1 text-[11px] font-semibold text-[#1d6feb] dark:text-[#60a5fa] transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <Camera className="h-3.5 w-3.5" />
+                {avatarBusy ? 'Uploading...' : 'Change photo'}
+              </button>
+              {(photoURL || me.photoURL) && (
+                <button
+                  type="button"
+                  disabled={avatarBusy}
+                  onClick={handleRemoveAvatar}
+                  className="inline-flex items-center gap-1 rounded-lg bg-red-500/10 hover:bg-red-500/20 px-2.5 py-1 text-[11px] font-semibold text-red-600 dark:text-red-400 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  Remove
+                </button>
+              )}
+            </div>
+            {currentAuthUser &&
+              currentAuthUser.email &&
+              !currentAuthUser.email.endsWith('@phone.nflchatter.app') &&
+              !currentAuthUser.emailVerified && (
+              <button
+                type="button"
+                onClick={async () => {
+                  await sendEmailVerification(currentAuthUser).catch(() => {});
+                  setVerifySent(true);
+                }}
+                className="mt-1.5 text-[11px] font-semibold text-[#f59e0b] hover:underline cursor-pointer"
+              >
+                {verifySent ? 'Verification email sent' : 'Verify email address'}
+              </button>
+            )}
+          </div>
+        </div>
+        {avatarError && (
+          <p className="rounded-lg bg-red-500/10 px-3 py-1.5 text-xs text-red-600 dark:text-red-400" role="alert">
+            {avatarError}
+          </p>
+        )}
+        {avatarNotice && (
+          <p className="flex items-center gap-1.5 rounded-lg bg-[#16a34a]/12 px-3 py-1.5 text-xs text-[#15803d] dark:text-[#4ade80]">
+            <Check className="h-3.5 w-3.5 shrink-0" />
+            {avatarNotice}
+          </p>
+        )}
+      </div>
+
+      {/* Profile Form */}
+      <form onSubmit={handleSave} className="space-y-3.5 border-t border-black/8 dark:border-white/8 pt-5">
+        <p className="text-xs font-semibold text-[#1d6feb] dark:text-[#60a5fa]">Profile</p>
+        <div>
+          <label className="block text-xs text-[#64748b] dark:text-[#94a3b8] mb-1">Full name</label>
+          <input
+            value={displayName}
+            onChange={(e) => setDisplayName(e.target.value.slice(0, 60))}
+            className="w-full rounded-xl bg-[#f1f5f9] dark:bg-[#152334] px-3 py-2 text-sm text-[#0f172a] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#1d6feb]"
+          />
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs text-[#64748b] dark:text-[#94a3b8] mb-1">Username</label>
+            <input
+              value={username}
+              onChange={(e) => setUsername(e.target.value.slice(0, 32))}
+              placeholder="nathan_l"
+              className="w-full rounded-xl bg-[#f1f5f9] dark:bg-[#152334] px-3 py-2 text-sm text-[#0f172a] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#1d6feb]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-[#64748b] dark:text-[#94a3b8] mb-1">Phone</label>
+            <input
+              value={phone}
+              onChange={(e) => setPhone(e.target.value.slice(0, 24))}
+              placeholder="+255 7XX XXX XXX"
+              className="w-full rounded-xl bg-[#f1f5f9] dark:bg-[#152334] px-3 py-2 text-sm text-[#0f172a] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#1d6feb]"
+            />
+          </div>
+        </div>
+        <div>
+          <label className="block text-xs text-[#64748b] dark:text-[#94a3b8] mb-1">About</label>
+          <textarea
+            rows={2}
+            value={about}
+            onChange={(e) => setAbout(e.target.value.slice(0, 160))}
+            className="w-full resize-none rounded-xl bg-[#f1f5f9] dark:bg-[#152334] px-3 py-2 text-sm text-[#0f172a] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#1d6feb]"
+          />
+        </div>
+        <div>
+          <label className="block text-xs text-[#64748b] dark:text-[#94a3b8] mb-1">
+            Or paste profile picture URL
+          </label>
+          <input
+            value={photoURL.startsWith('data:') ? '' : photoURL}
+            onChange={(e) => setPhotoURL(e.target.value.slice(0, 1500))}
+            placeholder={photoURL.startsWith('data:') ? 'Uploaded photo active (paste URL to replace)' : 'https://...'}
+            className="w-full rounded-xl bg-[#f1f5f9] dark:bg-[#152334] px-3 py-2 text-sm text-[#0f172a] dark:text-white placeholder-[#64748b] focus:outline-none focus:ring-2 focus:ring-[#1d6feb]"
+          />
+        </div>
+
+        {/* Privacy toggles saved with profile */}
+        <div className="space-y-2.5 pt-2">
+          <p className="text-xs font-semibold text-[#1d6feb] dark:text-[#60a5fa]">Privacy</p>
+          <label className="flex items-center justify-between gap-3 cursor-pointer">
+            <span className="text-xs text-[#0f172a] dark:text-[#e8eef6]">Show in user directory</span>
+            <input
+              type="checkbox"
+              checked={discoverable}
+              onChange={(e) => setDiscoverable(e.target.checked)}
+              className="h-4 w-4 accent-[#1d6feb]"
+            />
+          </label>
+          <label className="flex items-center justify-between gap-3 cursor-pointer">
+            <span className="text-xs text-[#0f172a] dark:text-[#e8eef6]">Show last seen timestamp</span>
+            <input
+              type="checkbox"
+              checked={showLastSeen}
+              onChange={(e) => setShowLastSeen(e.target.checked)}
+              className="h-4 w-4 accent-[#1d6feb]"
+            />
+          </label>
+          <label className="flex items-center justify-between gap-3 cursor-pointer">
+            <span className="text-xs text-[#0f172a] dark:text-[#e8eef6]">Allow finding me by phone</span>
+            <input
+              type="checkbox"
+              checked={showPhone}
+              onChange={(e) => setShowPhone(e.target.checked)}
+              className="h-4 w-4 accent-[#1d6feb]"
+            />
+          </label>
+        </div>
+
+        {error && <p className="text-xs text-red-500">{error}</p>}
+        <button
+          type="submit"
+          disabled={saving}
+          className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#1d6feb] hover:bg-[#1558c4] disabled:opacity-60 px-4 py-2.5 text-sm font-semibold text-white transition-colors cursor-pointer"
+        >
+          {savedNotice ? (
+            <>
+              <Check className="h-4 w-4" />
+              Profile saved
+            </>
+          ) : saving ? (
+            'Saving...'
+          ) : (
+            'Save profile & privacy'
+          )}
+        </button>
+      </form>
+
+      {/* Notifications */}
+      <div className="space-y-3 border-t border-black/8 dark:border-white/8 pt-5">
+        <p className="text-xs font-semibold text-[#1d6feb] dark:text-[#60a5fa]">Notifications</p>
+        <label className="flex items-center justify-between gap-3 cursor-pointer">
+          <div className="flex items-center gap-2">
+            <Volume2 className="h-4 w-4 text-[#64748b]" />
+            <span className="text-sm text-[#0f172a] dark:text-[#e8eef6]">Sound notifications</span>
+          </div>
+          <input
+            type="checkbox"
+            checked={privateInfo.soundNotifications}
+            onChange={handleToggleSound}
+            className="h-4 w-4 accent-[#1d6feb]"
+          />
+        </label>
+        <label className="flex items-center justify-between gap-3 cursor-pointer">
+          <div className="flex items-center gap-2">
+            <Bell className="h-4 w-4 text-[#64748b]" />
+            <span className="text-sm text-[#0f172a] dark:text-[#e8eef6]">Browser notifications</span>
+          </div>
+          <input
+            type="checkbox"
+            checked={privateInfo.browserNotifications}
+            onChange={handleToggleBrowserNotifications}
+            className="h-4 w-4 accent-[#1d6feb]"
+          />
+        </label>
+        <label className="flex items-center justify-between gap-3 cursor-pointer">
+          <span className="text-sm text-[#0f172a] dark:text-[#e8eef6]">Read receipts</span>
+          <input
+            type="checkbox"
+            checked={privateInfo.readReceipts}
+            onChange={handleToggleReadReceipts}
+            className="h-4 w-4 accent-[#1d6feb]"
+          />
+        </label>
+      </div>
+
+      {/* Appearance — Curated Solid & Wallpaper Themes */}
+      <div className="space-y-3 border-t border-black/8 dark:border-white/8 pt-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1d6feb] dark:text-[#60a5fa]">
+            <Palette className="h-3.5 w-3.5" />
+            Themes ({APP_THEMES.length})
+          </p>
+          <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[#f1f5f9] dark:bg-[#152334]">
+            {(['all', 'wallpapers', 'dark', 'light'] as const).map((f) => (
+              <button
+                key={f}
+                type="button"
+                onClick={() => setThemeFilter(f)}
+                className={`px-2 py-1 rounded-md text-[10px] font-semibold capitalize transition-colors cursor-pointer whitespace-nowrap ${
+                  themeFilter === f
+                    ? 'bg-white dark:bg-[#0d1826] text-[#0f172a] dark:text-white'
+                    : 'text-[#64748b] dark:text-[#94a3b8]'
+                }`}
+              >
+                {f}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          {filteredThemes.map((t) => {
+            const active = t.id === themeId;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => handleSelectTheme(t)}
+                className={`group relative flex flex-col overflow-hidden rounded-xl border text-left transition-all cursor-pointer ${
+                  active
+                    ? 'border-[#1d6feb] ring-2 ring-[#1d6feb]/40'
+                    : 'border-black/10 dark:border-white/10 hover:border-black/25 dark:hover:border-white/25'
+                }`}
+              >
+                {/* Mini Live UI Swatch (shows actual wallpaper artwork when present) */}
+                <div
+                  className={`relative flex w-full items-end gap-1.5 p-2 bg-cover bg-center ${
+                    t.wallpaper ? 'h-16' : 'h-12'
+                  }`}
+                  style={
+                    t.wallpaper
+                      ? {
+                          backgroundColor: t.bg,
+                          backgroundImage: `linear-gradient(${t.wallpaperOverlay || 'rgba(0,0,0,0.35)'}, ${t.wallpaperOverlay || 'rgba(0,0,0,0.35)'}), url("${t.wallpaper}")`,
+                        }
+                      : { backgroundColor: t.bg }
+                  }
+                >
+                  <div
+                    className="h-full w-3 rounded-sm shrink-0 opacity-90"
+                    style={{ backgroundColor: t.rail }}
+                  />
+                  <div className="flex flex-1 flex-col gap-1 justify-end">
+                    <div
+                      className="h-2.5 w-3/4 rounded-full shadow-xs"
+                      style={{ backgroundColor: t.bubbleIn }}
+                    />
+                    <div
+                      className="ml-auto h-2.5 w-2/3 rounded-full shadow-xs"
+                      style={{ backgroundColor: t.bubbleOut }}
+                    />
+                  </div>
+                  <div
+                    className="h-4 w-4 rounded-full shrink-0 border border-white/40 shadow-xs"
+                    style={{ backgroundColor: t.accent }}
+                  />
+                </div>
+                <div
+                  className="flex items-center justify-between gap-1 px-2.5 py-2"
+                  style={{ backgroundColor: t.panel }}
+                >
+                  <div className="min-w-0">
+                    <p
+                      className="truncate text-[11.5px] font-semibold leading-tight"
+                      style={{ color: t.text }}
+                    >
+                      {t.name}
+                    </p>
+                    <p
+                      className="truncate text-[9.5px] leading-tight mt-0.5"
+                      style={{ color: t.muted }}
+                    >
+                      {t.subtitle}
+                    </p>
+                  </div>
+                  {active && (
+                    <span
+                      className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-white"
+                      style={{ backgroundColor: t.accent }}
+                    >
+                      <Check className="h-2.5 w-2.5" />
+                    </span>
+                  )}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Security & Change Password */}
+      <div className="space-y-3 border-t border-black/8 dark:border-white/8 pt-5">
+        <div className="flex items-start gap-2.5 rounded-xl bg-[#1d6feb]/8 px-3.5 py-3">
+          <ShieldCheck className="h-4 w-4 text-[#1d6feb] dark:text-[#60a5fa] shrink-0 mt-0.5" />
+          <div className="text-xs text-[#334155] dark:text-[#cbd5e1]">
+            <p className="font-semibold text-[#0f172a] dark:text-white">
+              End-to-end encryption: {e2eeReady ? 'Device key ready' : 'Unavailable'}
+            </p>
+            <p className="mt-0.5 opacity-85">
+              Uses browser Web Crypto (ECDH P-256 + AES-GCM 256) automatically in direct chats when both people have active device keys.
+            </p>
+          </div>
+        </div>
+
+        {hasPasswordProvider && (
+          <form onSubmit={handleChangePassword} className="space-y-2.5 pt-1">
+            <p className="flex items-center gap-1.5 text-xs font-semibold text-[#1d6feb] dark:text-[#60a5fa]">
+              <KeyRound className="h-3.5 w-3.5" />
+              Change password
+            </p>
+            <input
+              type="password"
+              value={currentPw}
+              onChange={(e) => setCurrentPw(e.target.value)}
+              placeholder="Current password"
+              required
+              className="w-full rounded-xl bg-[#f1f5f9] dark:bg-[#152334] px-3 py-2 text-sm text-[#0f172a] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#1d6feb]"
+            />
+            <input
+              type="password"
+              value={newPw}
+              onChange={(e) => setNewPw(e.target.value)}
+              placeholder="New password (min 6 chars)"
+              required
+              className="w-full rounded-xl bg-[#f1f5f9] dark:bg-[#152334] px-3 py-2 text-sm text-[#0f172a] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#1d6feb]"
+            />
+            {pwErr && <p className="text-xs text-red-500">{pwErr}</p>}
+            {pwMsg && <p className="text-xs text-[#16a34a] dark:text-[#4ade80]">{pwMsg}</p>}
+            <button
+              type="submit"
+              disabled={pwSaving}
+              className="w-full rounded-xl bg-[#f1f5f9] dark:bg-[#152334] hover:bg-black/10 dark:hover:bg-white/10 px-4 py-2 text-xs font-semibold text-[#0f172a] dark:text-white cursor-pointer"
+            >
+              {pwSaving ? 'Updating...' : 'Update password'}
+            </button>
+          </form>
+        )}
+      </div>
+
+      {/* Blocked Users Management */}
+      {Object.keys(blockedUsers).length > 0 && (
+        <div className="space-y-2.5 border-t border-black/8 dark:border-white/8 pt-5">
+          <p className="text-xs font-semibold text-[#1d6feb] dark:text-[#60a5fa]">
+            Blocked accounts ({Object.keys(blockedUsers).length})
+          </p>
+          <div className="space-y-1.5">
+            {Object.values(blockedUsers).map((entry) => (
+              <div
+                key={entry.blockedUid}
+                className="flex items-center justify-between rounded-xl bg-[#f1f5f9] dark:bg-[#152334] px-3 py-2"
+              >
+                <span className="truncate text-xs font-medium text-[#0f172a] dark:text-white">
+                  {entry.displayName || 'Blocked user'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => unblockUser(me.uid, entry.blockedUid)}
+                  className="text-xs font-semibold text-[#1d6feb] hover:underline cursor-pointer"
+                >
+                  Unblock
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Invite & Logout */}
+      <div className="space-y-2 border-t border-black/8 dark:border-white/8 pt-5 pb-4">
+        <PWAInstallButton label="Install It (Add to Home Screen)" fullWidth />
+        <button
+          type="button"
+          onClick={onOpenInvite}
+          className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0f2942] dark:bg-[#152334] hover:opacity-95 px-4 py-2.5 text-sm font-semibold text-white transition-opacity cursor-pointer"
+        >
+          <Share2 className="h-4 w-4" />
+          Invite via WhatsApp, SMS, or link
+        </button>
+
+        <button
+          type="button"
+          onClick={onSignOut}
+          className="flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-red-600 dark:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
+        >
+          <LogOut className="h-4 w-4" />
+          Log out (sets status Offline)
+        </button>
+        <p className="text-center text-[11px] text-[#64748b] dark:text-[#94a3b8]">
+          Logging out removes you from Online Users immediately. Your account and messages stay saved.
+        </p>
+      </div>
+    </div>
+  );
+};

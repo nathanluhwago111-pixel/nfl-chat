@@ -1,0 +1,6 @@
+{
+  "name": "Chatter",
+  "description": "Real-time messaging web app with voice notes, media sharing, group chats, 24-hour status updates, and WebRTC voice & video calls powered by Cloud Firestore.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

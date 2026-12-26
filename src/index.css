@@ -1,0 +1,214 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --color-nfl-navy: #0f2942;
+  --color-nfl-cobalt: #1d6feb;
+  --color-nfl-cobalt-hover: #1558c4;
+  --color-nfl-gold: #f59e0b;
+}
+
+/* Default theme: Shadow Wolf */
+:root {
+  color-scheme: dark;
+  --nfl-bg: #070e1c;
+  --nfl-panel: #0e192f;
+  --nfl-panel-elevated: #162645;
+  --nfl-rail: #050b16;
+  --nfl-accent: #3b82f6;
+  --nfl-accent-hover: #2563eb;
+  --nfl-accent-soft: rgba(59, 130, 246, 0.17);
+  --nfl-secondary: #93c5fd;
+  --nfl-bubble-out: #1d4ed8;
+  --nfl-bubble-out-text: #eff6ff;
+  --nfl-bubble-in: #13223d;
+  --nfl-text: #eff6ff;
+  --nfl-muted: #94a8c7;
+  --nfl-border: rgba(147, 197, 253, 0.15);
+  --nfl-glow: rgba(59, 130, 246, 0.16);
+}
+
+html:not(.dark) {
+  color-scheme: light;
+}
+
+.dark {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  font-family: var(--font-sans);
+  background-color: var(--nfl-bg);
+  color: var(--nfl-text);
+}
+
+::selection {
+  background-color: var(--nfl-accent-soft);
+}
+
+/* ── Live theme overrides so all 16 themes tint the entire workspace seamlessly ── */
+.nfl-theme-root .bg-\[\#eef2f6\],
+.nfl-theme-root.bg-\[\#eef2f6\],
+.dark .nfl-theme-root .dark\:bg-\[\#08111b\],
+.dark .nfl-theme-root.dark\:bg-\[\#08111b\] {
+  background-color: var(--nfl-bg) !important;
+}
+
+.nfl-theme-root .bg-white,
+.dark .nfl-theme-root .dark\:bg-\[\#0d1826\],
+.dark .nfl-theme-root .dark\:bg-\[\#111b21\] {
+  background-color: var(--nfl-panel) !important;
+}
+
+.nfl-theme-root .bg-\[\#f1f5f9\],
+.nfl-theme-root .bg-\[\#f8fafc\],
+.dark .nfl-theme-root .dark\:bg-\[\#152334\],
+.dark .nfl-theme-root .dark\:bg-\[\#202c33\],
+.dark .nfl-theme-root .dark\:bg-\[\#0a1420\] {
+  background-color: var(--nfl-panel-elevated) !important;
+}
+
+.nfl-theme-root .bg-\[\#0f2942\],
+.dark .nfl-theme-root .dark\:bg-\[\#091624\] {
+  background-color: var(--nfl-rail) !important;
+}
+
+.nfl-theme-root .bg-\[\#1d6feb\],
+.dark .nfl-theme-root .dark\:bg-\[\#1d6feb\] {
+  background-color: var(--nfl-accent) !important;
+}
+
+.nfl-theme-root .hover\:bg-\[\#1558c4\]:hover,
+.nfl-theme-root .hover\:bg-\[\#1d6feb\]:hover {
+  background-color: var(--nfl-accent-hover) !important;
+}
+
+.nfl-theme-root .text-\[\#1d6feb\],
+.dark .nfl-theme-root .dark\:text-\[\#60a5fa\] {
+  color: var(--nfl-accent) !important;
+}
+
+.nfl-theme-root .bg-\[\#1d6feb\]\/8,
+.nfl-theme-root .bg-\[\#1d6feb\]\/10,
+.nfl-theme-root .bg-\[\#1d6feb\]\/12,
+.nfl-theme-root .bg-\[\#1d6feb\]\/15,
+.nfl-theme-root .bg-\[\#1d6feb\]\/20 {
+  background-color: var(--nfl-accent-soft) !important;
+}
+
+.nfl-theme-root .ring-\[\#1d6feb\],
+.nfl-theme-root .focus\:ring-\[\#1d6feb\]:focus {
+  --tw-ring-color: var(--nfl-accent) !important;
+}
+
+.nfl-theme-root .border-\[\#1d6feb\] {
+  border-color: var(--nfl-accent) !important;
+}
+
+.nfl-theme-root .accent-\[\#1d6feb\] {
+  accent-color: var(--nfl-accent) !important;
+}
+
+/* Outgoing message bubble follows the chosen theme */
+.nfl-bubble-out {
+  background-color: var(--nfl-bubble-out) !important;
+  color: var(--nfl-bubble-out-text) !important;
+}
+
+.nfl-bubble-in {
+  background-color: var(--nfl-bubble-in) !important;
+  color: var(--nfl-text) !important;
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-wallpaper {
+  background-color: var(--nfl-bg);
+  background-image:
+    radial-gradient(circle at 18% 18%, var(--nfl-glow) 0, transparent 46%),
+    radial-gradient(circle at 82% 84%, var(--nfl-accent-soft) 0, transparent 48%),
+    linear-gradient(to right, var(--nfl-border) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--nfl-border) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 42px 42px, 42px 42px;
+}
+
+html[data-has-wallpaper="true"] .chat-wallpaper {
+  background-image:
+    linear-gradient(var(--nfl-wallpaper-overlay), var(--nfl-wallpaper-overlay)),
+    var(--nfl-wallpaper-url);
+  background-size: cover, cover;
+  background-position: center center, center center;
+  background-repeat: no-repeat, no-repeat;
+}
+
+.thin-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.thin-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--nfl-accent-soft);
+  border-radius: 3px;
+}
+.thin-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: var(--nfl-accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@keyframes statusProgress {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+.animate-status-progress {
+  transform-origin: left center;
+  animation: statusProgress 5s linear forwards;
+}
+
+@keyframes eqBar {
+  0%, 100% { transform: scaleY(0.32); }
+  50% { transform: scaleY(1); }
+}
+
+.animate-eq-bar {
+  transform-origin: bottom center;
+  animation: eqBar 900ms ease-in-out infinite;
+}
+
+@keyframes msgEnter {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.animate-msg-enter {
+  animation: msgEnter 160ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes sheetUp {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.animate-sheet-up {
+  animation: sheetUp 190ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
