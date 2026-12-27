@@ -1,10 +1,18 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import express, { type Request, type Response } from 'express';
 import fs from 'fs';
 import http from 'http';
+import { createRequire } from 'module';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { getApp as getAdminApp, getApps as getAdminApps, initializeApp as initializeAdminApp } from 'firebase-admin/app';
+import { getAuth as getAdminAuth } from 'firebase-admin/auth';
 import { GoogleGenAI } from '@google/genai';
+import type { PushSubscription } from 'web-push';
+
+const require = createRequire(import.meta.url);
+const webpush = require('web-push') as typeof import('web-push');
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -12,10 +20,198 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
+const firebaseAppletConfig = JSON.parse(
+  fs.readFileSync(path.resolve(__dirname, 'firebase-applet-config.json'), 'utf8')
+) as { projectId: string; firestoreDatabaseId: string };
+
+const adminApp = getAdminApps().length
+  ? getAdminApp()
+  : initializeAdminApp({ projectId: firebaseAppletConfig.projectId });
+const adminAuth = getAdminAuth(adminApp);
+
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
 });
+
+interface VapidKeys {
+  publicKey: string;
+  privateKey: string;
+}
+
+function loadOrCreateVapidKeys(): VapidKeys {
+  const envPub = (process.env.VAPID_PUBLIC_KEY || '').trim();
+  const envPriv = (process.env.VAPID_PRIVATE_KEY || '').trim();
+  if (envPub && envPriv) {
+    return { publicKey: envPub, privateKey: envPriv };
+  }
+  const dataDir = path.resolve(__dirname, '.data');
+  const vapidFile = path.join(dataDir, 'vapid-keys.json');
+  try {
+    if (fs.existsSync(vapidFile)) {
+      const parsed = JSON.parse(fs.readFileSync(vapidFile, 'utf8')) as Partial<VapidKeys>;
+      if (typeof parsed.publicKey === 'string' && typeof parsed.privateKey === 'string' && parsed.publicKey && parsed.privateKey) {
+        return { publicKey: parsed.publicKey, privateKey: parsed.privateKey };
+      }
+    }
+  } catch {
+    // Regenerate below if unreadable
+  }
+  const generated = webpush.generateVAPIDKeys();
+  try {
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(vapidFile, JSON.stringify(generated, null, 2), { mode: 0o600 });
+  } catch {
+    // Non-fatal if filesystem is read-only
+  }
+  return generated;
+}
+
+const vapidKeys = loadOrCreateVapidKeys();
+const vapidSubject = (process.env.VAPID_SUBJECT || 'mailto:nathanluhwago111@gmail.com').trim();
+webpush.setVapidDetails(vapidSubject, vapidKeys.publicKey, vapidKeys.privateKey);
+
+const PUSH_SEAL_KEY = crypto
+  .createHash('sha256')
+  .update(`${vapidKeys.privateKey}:nfl-push-seal-v1`)
+  .digest();
+
+const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+function isPrivateOrDisallowedHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  if (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host === '[::1]' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
+  if (/^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) || /^169\.254\./.test(host)) {
+    return true;
+  }
+  const m172 = host.match(/^172\.(\d+)\./);
+  if (m172) {
+    const oct = Number(m172[1]);
+    if (oct >= 16 && oct <= 31) return true;
+  }
+  return !host.includes('.');
+}
+
+function validatePushSubscription(raw: unknown): PushSubscription | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const sub = raw as {
+    endpoint?: unknown;
+    keys?: { p256dh?: unknown; auth?: unknown } | null;
+  };
+  if (typeof sub.endpoint !== 'string' || sub.endpoint.length < 16 || sub.endpoint.length > 1000) {
+    return null;
+  }
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(sub.endpoint);
+  } catch {
+    return null;
+  }
+  if (parsedUrl.protocol !== 'https:' || isPrivateOrDisallowedHost(parsedUrl.hostname)) {
+    return null;
+  }
+  const p256dh = sub.keys?.p256dh;
+  const authSecret = sub.keys?.auth;
+  if (
+    typeof p256dh !== 'string' ||
+    typeof authSecret !== 'string' ||
+    p256dh.length < 16 ||
+    p256dh.length > 512 ||
+    authSecret.length < 8 ||
+    authSecret.length > 256 ||
+    !/^[A-Za-z0-9+/_=-]+$/.test(p256dh) ||
+    !/^[A-Za-z0-9+/_=-]+$/.test(authSecret)
+  ) {
+    return null;
+  }
+  return {
+    endpoint: parsedUrl.toString(),
+    keys: { p256dh, auth: authSecret },
+  };
+}
+
+function sealPushSubscription(uid: string, subscription: PushSubscription): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', PUSH_SEAL_KEY, iv);
+  const plaintext = JSON.stringify({ uid, subscription });
+  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('base64url')}.${tag.toString('base64url')}.${encrypted.toString('base64url')}`;
+}
+
+function unsealPushSubscription(
+  sealed: string,
+  expectedUid: string
+): PushSubscription | null {
+  try {
+    const parts = sealed.split('.');
+    if (parts.length !== 3) return null;
+    const iv = Buffer.from(parts[0], 'base64url');
+    const tag = Buffer.from(parts[1], 'base64url');
+    const encrypted = Buffer.from(parts[2], 'base64url');
+    if (iv.length !== 12 || tag.length !== 16) return null;
+    const decipher = crypto.createDecipheriv('aes-256-gcm', PUSH_SEAL_KEY, iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]).toString('utf8');
+    const parsed = JSON.parse(decrypted) as { uid?: unknown; subscription?: unknown };
+    if (parsed.uid !== expectedUid) return null;
+    return validatePushSubscription(parsed.subscription);
+  } catch {
+    return null;
+  }
+}
+
+async function verifyCallerFirebaseToken(
+  req: Request,
+  res: Response
+): Promise<{ uid: string; idToken: string } | null> {
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return null;
+  }
+  const idToken = authHeader.slice(7).trim();
+  if (!idToken) {
+    res.status(401).json({ error: 'Missing authentication token.' });
+    return null;
+  }
+  try {
+    const decoded = await adminAuth.verifyIdToken(idToken);
+    if (!decoded.uid || !SAFE_ID_RE.test(decoded.uid)) {
+      res.status(401).json({ error: 'Invalid user identity.' });
+      return null;
+    }
+    return { uid: decoded.uid, idToken };
+  } catch {
+    res.status(401).json({ error: 'Invalid or expired authentication token.' });
+    return null;
+  }
+}
+
+function firestoreDocUrl(docPath: string): string {
+  const dbId = encodeURIComponent(firebaseAppletConfig.firestoreDatabaseId || '(default)');
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseAppletConfig.projectId
+  )}/databases/${dbId}/documents/${docPath}`;
+}
+
+function extractFirestoreStringArray(field: unknown): string[] {
+  if (!field || typeof field !== 'object') return [];
+  const values = (field as { arrayValue?: { values?: Array<{ stringValue?: unknown }> } }).arrayValue?.values;
+  if (!Array.isArray(values)) return [];
+  return values
+    .map((v) => v?.stringValue)
+    .filter((s): s is string => typeof s === 'string');
+}
 
 const NATHAN_AI_SYSTEM_INSTRUCTION = `You are Nathan AI, the built-in intelligent assistant inside NFL Chatter—just like Meta AI in WhatsApp, created for NFL Chatter founded by Nathaniel Fred Luhwago.
 
@@ -285,6 +481,148 @@ app.use(express.json({ limit: '1mb' }));
 
 app.get('/api/health', (_req: Request, res: Response) => {
   res.json({ ok: true });
+});
+
+app.get('/api/push/vapid-public-key', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ publicKey: vapidKeys.publicKey });
+});
+
+app.post('/api/push/seal', async (req: Request, res: Response) => {
+  const authUser = await verifyCallerFirebaseToken(req, res);
+  if (!authUser) return;
+
+  const subscription = validatePushSubscription(req.body?.subscription);
+  if (!subscription) {
+    res.status(400).json({ error: 'Invalid Web Push subscription.' });
+    return;
+  }
+
+  const sealedSubscription = sealPushSubscription(authUser.uid, subscription);
+  res.json({ sealedSubscription });
+});
+
+app.post('/api/push/notify', async (req: Request, res: Response) => {
+  const authUser = await verifyCallerFirebaseToken(req, res);
+  if (!authUser) return;
+
+  const kind = req.body?.kind === 'call' ? 'call' : req.body?.kind === 'message' ? 'message' : null;
+  const chatId = typeof req.body?.chatId === 'string' ? req.body.chatId.trim() : '';
+  const callId = typeof req.body?.callId === 'string' ? req.body.callId.trim() : '';
+  const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 80) : '';
+  const body = typeof req.body?.body === 'string' ? req.body.body.trim().slice(0, 240) : '';
+  const rawRecipients: unknown[] = Array.isArray(req.body?.recipientUids)
+    ? req.body.recipientUids
+    : [];
+  const recipientUids = Array.from(
+    new Set<string>(
+      rawRecipients
+        .filter((u): u is string => typeof u === 'string' && SAFE_ID_RE.test(u) && u !== authUser.uid)
+        .slice(0, 20)
+    )
+  );
+
+  if (!kind || !SAFE_ID_RE.test(chatId) || !title || !body || recipientUids.length === 0) {
+    res.status(400).json({ error: 'Invalid push notification payload.' });
+    return;
+  }
+  if (kind === 'call' && !SAFE_ID_RE.test(callId)) {
+    res.status(400).json({ error: 'Invalid callId for call notification.' });
+    return;
+  }
+
+  try {
+    // Verify caller is genuinely a member of this chat via Firestore REST API using caller's ID token
+    const chatRes = await fetch(firestoreDocUrl(`chats/${encodeURIComponent(chatId)}`), {
+      headers: { Authorization: `Bearer ${authUser.idToken}` },
+    });
+    if (!chatRes.ok) {
+      res.status(403).json({ error: 'Not authorized to notify members of this chat.' });
+      return;
+    }
+    const chatDoc = (await chatRes.json()) as { fields?: Record<string, unknown> };
+    const memberIds = extractFirestoreStringArray(chatDoc.fields?.memberIds);
+    if (!memberIds.includes(authUser.uid)) {
+      res.status(403).json({ error: 'Not a member of this chat.' });
+      return;
+    }
+
+    let authorizedRecipients = recipientUids.filter((uid) => memberIds.includes(uid));
+
+    if (kind === 'call') {
+      const callRes = await fetch(firestoreDocUrl(`calls/${encodeURIComponent(callId)}`), {
+        headers: { Authorization: `Bearer ${authUser.idToken}` },
+      });
+      if (!callRes.ok) {
+        res.status(403).json({ error: 'Not authorized to notify for this call.' });
+        return;
+      }
+      const callDoc = (await callRes.json()) as { fields?: Record<string, unknown> };
+      const callerId = (callDoc.fields?.callerId as { stringValue?: unknown } | undefined)?.stringValue;
+      const participantIds = extractFirestoreStringArray(callDoc.fields?.participantIds);
+      if (callerId !== authUser.uid) {
+        res.status(403).json({ error: 'Only the caller can trigger call push alerts.' });
+        return;
+      }
+      authorizedRecipients = authorizedRecipients.filter((uid) => participantIds.includes(uid));
+    }
+
+    if (authorizedRecipients.length === 0) {
+      res.json({ sent: 0 });
+      return;
+    }
+
+    const pushPayload = JSON.stringify({
+      title,
+      body,
+      chatId,
+      callId,
+      kind,
+      senderId: authUser.uid,
+      tag: kind === 'call' ? `nfl-call-${callId}` : `nfl-chat-${chatId}`,
+    });
+
+    let sent = 0;
+    await Promise.all(
+      authorizedRecipients.map(async (rUid) => {
+        try {
+          const tokensRes = await fetch(
+            `${firestoreDocUrl(`users/${encodeURIComponent(rUid)}/pushTokens`)}?pageSize=10`,
+            { headers: { Authorization: `Bearer ${authUser.idToken}` } }
+          );
+          if (!tokensRes.ok) return;
+          const tokensData = (await tokensRes.json()) as {
+            documents?: Array<{ fields?: Record<string, { stringValue?: string }> }>;
+          };
+          const docs = Array.isArray(tokensData.documents) ? tokensData.documents : [];
+          await Promise.all(
+            docs.map(async (docItem) => {
+              const sealed = docItem.fields?.sealedSubscription?.stringValue;
+              if (!sealed) return;
+              const sub = unsealPushSubscription(sealed, rUid);
+              if (!sub) return;
+              try {
+                await webpush.sendNotification(sub, pushPayload, {
+                  TTL: kind === 'call' ? 45 : 86400,
+                  urgency: 'high',
+                });
+                sent += 1;
+              } catch {
+                // Ignore stale/expired individual device subscriptions
+              }
+            })
+          );
+        } catch {
+          // Ignore lookup failures per recipient
+        }
+      })
+    );
+
+    res.json({ sent });
+  } catch (err) {
+    console.error('Push notify error:', err);
+    res.status(500).json({ error: 'Could not dispatch push alerts.' });
+  }
 });
 
 app.post('/api/nathan-ai', async (req: Request, res: Response) => {

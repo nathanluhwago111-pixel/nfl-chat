@@ -41,7 +41,11 @@ if ('serviceWorker' in navigator) {
   const registerServiceWorker = () => {
     const swUrl = import.meta.env.DEV ? '/dev-sw.js?dev-sw' : '/sw.js';
     navigator.serviceWorker
-      .register(swUrl, { scope: '/', type: 'classic', updateViaCache: 'none' })
+      .register(swUrl, {
+        scope: '/',
+        type: import.meta.env.DEV ? 'module' : 'classic',
+        updateViaCache: 'none',
+      })
       .then((reg) => {
         if (import.meta.env.DEV) return;
 

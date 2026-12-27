@@ -13,6 +13,7 @@ import {
 } from 'firebase/firestore';
 import {
   Archive,
+  Bell,
   Bookmark,
   CircleDashed,
   Eye,
@@ -54,6 +55,11 @@ import {
   isUserActivelyOnline,
   playNotificationChime,
 } from './lib/media';
+import {
+  ensurePushSubscription,
+  isWebPushSupported,
+  syncHiddenUidsToServiceWorker,
+} from './lib/pushClient';
 import { initAudioUnlockListeners, unlockAudioEngine } from './lib/ringtone';
 import {
   applyThemeToDocument,
@@ -152,6 +158,14 @@ function NflApp() {
   const [, setPresenceTick] = useState(0);
   const [photoTarget, setPhotoTarget] = useState<ProfilePhotoTarget | null>(null);
   const [hideTarget, setHideTarget] = useState<UserProfile | null>(null);
+  const [inAppAlert, setInAppAlert] = useState<{
+    id: string;
+    chatId: string;
+    title: string;
+    body: string;
+  } | null>(null);
+  const inAppAlertTimerRef = useRef<number | null>(null);
+  const usersByIdRef = useRef<Record<string, UserProfile>>({});
 
   const pendingRegMetaRef = useRef<{ fullName?: string; username?: string; phone?: string } | undefined>(
     undefined
@@ -325,7 +339,13 @@ function NflApp() {
     const unsub = onSnapshot(
       q,
       (snap) => {
-        setDirectory(snap.docs.map((d) => d.data() as UserProfile));
+        const docs = snap.docs.map((d) => d.data() as UserProfile);
+        setDirectory(docs);
+        const byId: Record<string, UserProfile> = {};
+        docs.forEach((u) => {
+          byId[u.uid] = u;
+        });
+        usersByIdRef.current = byId;
       },
       (err) => handleFirestoreError(err, OperationType.LIST, path)
     );
@@ -345,10 +365,51 @@ function NflApp() {
           map[d.id] = d.data() as ContactEntry;
         });
         setSavedContacts(map);
+        const hiddenUids = Object.keys(map).filter((uid) => Boolean(map[uid]?.hidden));
+        syncHiddenUidsToServiceWorker(hiddenUids);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, path)
     );
     return unsub;
+  }, [authReady, myUid]);
+
+  // Keep Web Push subscription synced when browser notifications are enabled & permitted
+  const browserNotifsEnabled = Boolean(privateInfo?.browserNotifications);
+  useEffect(() => {
+    if (!authReady || !myUid || !browserNotifsEnabled) return;
+    if (!isWebPushSupported() || Notification.permission !== 'granted') return;
+    void ensurePushSubscription(myUid);
+  }, [authReady, myUid, browserNotifsEnabled]);
+
+  // Deep-link into a chat when tapping a push notification (from closed app or background tab)
+  useEffect(() => {
+    if (!authReady || !myUid) return;
+    try {
+      const url = new URL(window.location.href);
+      const chatParam = url.searchParams.get('chatId');
+      if (chatParam && /^[a-zA-Z0-9_-]{1,128}$/.test(chatParam)) {
+        setTab('chats');
+        setNathanAiOpen(false);
+        setActiveChatId(chatParam);
+        url.searchParams.delete('chatId');
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      }
+    } catch {
+      // Ignore URL parse issues
+    }
+
+    if (!('serviceWorker' in navigator)) return;
+    const handleSwMessage = (event: MessageEvent<{ type?: string; chatId?: string }>) => {
+      if (event.data?.type === 'NFL_OPEN_NOTIFICATION' && event.data.chatId) {
+        setTab('chats');
+        setNathanAiOpen(false);
+        setActiveChatId(event.data.chatId);
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+    };
   }, [authReady, myUid]);
 
   // Blocked users listener
@@ -404,24 +465,46 @@ function NflApp() {
               if (notifPrefsRef.current.sound) {
                 playNotificationChime(inActiveVisibleChat);
               }
+              const peerUid =
+                chat.type === 'direct'
+                  ? chat.memberIds.find((id) => id !== myUid) || ''
+                  : '';
+              const isHiddenPeer = Boolean(peerUid && savedContactsRef.current[peerUid]?.hidden);
+              const peerUser = peerUid ? usersByIdRef.current[peerUid] : undefined;
+              const alertTitle = isHiddenPeer
+                ? 'NFL Chatter'
+                : chat.type === 'group'
+                  ? chat.name || 'NFL Chatter Group'
+                  : savedContactsRef.current[peerUid]?.nickname ||
+                    peerUser?.displayName ||
+                    'New message on NFL Chatter';
+              const alertBody = isHiddenPeer
+                ? 'New notification'
+                : chat.lastMessageText || 'You received a new message.';
+
+              if (!inActiveVisibleChat) {
+                if (inAppAlertTimerRef.current) {
+                  window.clearTimeout(inAppAlertTimerRef.current);
+                }
+                setInAppAlert({
+                  id: `${chat.id}_${curMs}`,
+                  chatId: chat.id,
+                  title: alertTitle,
+                  body: alertBody,
+                });
+                inAppAlertTimerRef.current = window.setTimeout(() => {
+                  setInAppAlert(null);
+                }, 5500);
+              }
+
               if (
                 notifPrefsRef.current.browser &&
                 !inActiveVisibleChat &&
                 typeof Notification !== 'undefined' &&
                 Notification.permission === 'granted'
               ) {
-                const peerUid =
-                  chat.type === 'direct'
-                    ? chat.memberIds.find((id) => id !== myUid) || ''
-                    : '';
-                const isHiddenPeer = Boolean(peerUid && savedContactsRef.current[peerUid]?.hidden);
-                const title = isHiddenPeer
-                  ? 'NFL Chatter'
-                  : chat.type === 'group'
-                    ? chat.name || 'NFL Chatter Group'
-                    : 'New message on NFL Chatter';
-                const n = new Notification(title, {
-                  body: isHiddenPeer ? 'New notification' : chat.lastMessageText || 'You received a new message.',
+                const n = new Notification(alertTitle, {
+                  body: alertBody,
                   silent: false,
                 });
                 n.onclick = () => {
@@ -1617,6 +1700,44 @@ function NflApp() {
           onConfirm={handleConfirmHideContact}
           onClose={() => setHideTarget(null)}
         />
+      )}
+
+      {inAppAlert && (
+        <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[120] w-[calc(100%-1.5rem)] max-w-md">
+          <div className="flex items-center gap-3 rounded-2xl border border-[#1d6feb]/30 bg-white/95 dark:bg-[#0d1826]/95 backdrop-blur-md px-3.5 py-3 shadow-2xl">
+            <button
+              type="button"
+              onClick={() => {
+                const targetChatId = inAppAlert.chatId;
+                setInAppAlert(null);
+                setTab('chats');
+                setNathanAiOpen(false);
+                setActiveChatId(targetChatId);
+              }}
+              className="flex flex-1 items-center gap-3 min-w-0 text-left cursor-pointer"
+            >
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#1d6feb] text-white">
+                <Bell className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-bold text-[#0f172a] dark:text-white">
+                  {inAppAlert.title}
+                </p>
+                <p className="truncate text-xs text-[#475569] dark:text-[#94a3b8]">
+                  {inAppAlert.body}
+                </p>
+              </div>
+            </button>
+            <button
+              type="button"
+              aria-label="Close message alert"
+              onClick={() => setInAppAlert(null)}
+              className="rounded-lg p-1.5 text-[#64748b] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
       )}
       </div>
     </div>

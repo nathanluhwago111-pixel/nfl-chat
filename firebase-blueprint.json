@@ -204,6 +204,20 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["senderId", "candidate", "sdpMid", "sdpMLineIndex", "createdAt"]
+    },
+    "PushToken": {
+      "title": "PushToken",
+      "description": "Encrypted Web Push subscription envelope for a user's device.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sealedSubscription": { "type": "string", "minLength": 16, "maxLength": 4000 },
+        "platform": { "type": "string", "enum": ["mobile", "desktop"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["deviceId", "uid", "sealedSubscription", "platform", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -218,6 +232,10 @@
     "/users/{userId}/contacts/{contactUid}": {
       "schema": { "$ref": "#/entities/ContactEntry" },
       "description": "Owner-only saved contacts list."
+    },
+    "/users/{userId}/pushTokens/{deviceId}": {
+      "schema": { "$ref": "#/entities/PushToken" },
+      "description": "Encrypted Web Push subscription tokens per user device."
     },
     "/chats/{chatId}": {
       "schema": { "$ref": "#/entities/Chat" },

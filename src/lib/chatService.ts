@@ -23,6 +23,7 @@ import {
   safeExternalUrl,
   sanitizeUsername,
 } from './media';
+import { sendBackgroundPushNotification } from './pushClient';
 import type {
   ChatDoc,
   LastMessageType,
@@ -866,7 +867,8 @@ async function bumpChatLastMessage(
   chatId: string,
   text: string,
   type: LastMessageType,
-  senderId: string
+  senderId: string,
+  senderName?: string
 ): Promise<void> {
   await updateDoc(doc(db, 'chats', chatId), {
     lastMessageText: text.slice(0, 240),
@@ -875,6 +877,36 @@ async function bumpChatLastMessage(
     lastMessageAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
+
+  void (async () => {
+    try {
+      const chatSnap = await getDoc(doc(db, 'chats', chatId));
+      if (!chatSnap.exists()) return;
+      const chatData = chatSnap.data() as {
+        type?: string;
+        name?: string;
+        memberIds?: string[];
+      };
+      const members = Array.isArray(chatData.memberIds) ? chatData.memberIds : [];
+      const recipientUids = members.filter((id) => id && id !== senderId);
+      if (recipientUids.length === 0) return;
+
+      const title =
+        chatData.type === 'group'
+          ? `${senderName || 'Someone'} • ${chatData.name || 'NFL Chatter'}`
+          : senderName || 'New message on NFL Chatter';
+
+      sendBackgroundPushNotification({
+        kind: 'message',
+        chatId,
+        title,
+        body: text.slice(0, 240) || 'Sent you a message.',
+        recipientUids,
+      });
+    } catch {
+      // Non-blocking background push
+    }
+  })();
 }
 
 export async function sendSystemMessage(
@@ -930,7 +962,8 @@ export async function sendTextMessage(opts: {
           ? 'Encrypted message'
           : cleanText,
       'text',
-      opts.sender.uid
+      opts.sender.uid,
+      opts.sender.displayName
     );
     return msgId;
   } catch (err) {
@@ -1006,7 +1039,8 @@ export async function sendImageMessage(opts: {
           ? `Photo: ${caption}`
           : 'Photo',
       'image',
-      opts.sender.uid
+      opts.sender.uid,
+      opts.sender.displayName
     );
     return msgId;
   } catch (err) {
@@ -1095,7 +1129,8 @@ export async function sendFileOrVideoMessage(opts: {
             ? `Audio: ${opts.file.name}`
             : `File: ${opts.file.name}`,
       opts.kind,
-      opts.sender.uid
+      opts.sender.uid,
+      opts.sender.displayName
     );
     return msgId;
   } catch (err) {
@@ -1149,7 +1184,8 @@ export async function sendVoiceMessage(opts: {
       opts.chatId,
       opts.viewOnce ? 'View once voice message' : 'Voice message',
       'voice',
-      opts.sender.uid
+      opts.sender.uid,
+      opts.sender.displayName
     );
     return msgId;
   } catch (err) {
@@ -1223,7 +1259,8 @@ export async function sendAudioFileMessage(opts: {
       opts.chatId,
       opts.viewOnce ? 'View once audio' : `Audio: ${opts.file.name}`,
       'voice',
-      opts.sender.uid
+      opts.sender.uid,
+      opts.sender.displayName
     );
     return msgId;
   } catch (err) {

@@ -133,6 +133,17 @@ service cloud.firestore {
         && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
+    function isValidPushToken(data) {
+      return data.keys().hasAll(['deviceId', 'uid', 'sealedSubscription', 'platform', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['deviceId', 'uid', 'sealedSubscription', 'platform', 'createdAt', 'updatedAt'])
+        && isValidId(data.deviceId)
+        && isValidId(data.uid)
+        && isValidStr(data.sealedSubscription, 16, 4000)
+        && data.platform in ['mobile', 'desktop']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidChat(data) {
       return data.keys().hasAll([
           'id', 'type', 'name', 'description', 'avatarURL', 'createdBy',
@@ -413,6 +424,32 @@ service cloud.firestore {
           && isValidStr(incoming().displayName, 0, 60)
           && incoming().createdAt == request.time;
         allow delete: if isSignedIn() && isValidId(userId) && isValidId(blockedUid) && request.auth.uid == userId;
+      }
+
+      // Encrypted Web Push device tokens (owner writes; signed-in callers read sealed opaque tokens for delivery)
+      match /pushTokens/{deviceId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(deviceId);
+        allow list: if isSignedIn() && isValidId(userId) && request.query.limit != null && request.query.limit <= 10;
+        allow create: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(deviceId)
+          && request.auth.uid == userId
+          && isValidPushToken(incoming())
+          && incoming().deviceId == deviceId
+          && incoming().uid == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(deviceId)
+          && isValidPushToken(incoming())
+          && request.auth.uid == userId
+          && incoming().deviceId == existing().deviceId
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['sealedSubscription', 'platform', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(deviceId) && request.auth.uid == userId;
       }
     }
 

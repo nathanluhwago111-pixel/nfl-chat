@@ -40,6 +40,11 @@ import {
   sanitizeUsername,
 } from '../lib/media';
 import {
+  ensurePushSubscription,
+  isWebPushSupported,
+  removePushSubscription,
+} from '../lib/pushClient';
+import {
   getSavedRingtoneId,
   playRingtonePreview,
   RINGTONES,
@@ -270,6 +275,38 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     }
     onPrivateUpdated({ browserNotifications: next });
     await updateUserPrivatePrefs(me.uid, { browserNotifications: next }).catch(() => {});
+    if (next) {
+      await ensurePushSubscription(me.uid);
+    } else {
+      await removePushSubscription(me.uid);
+    }
+  };
+
+  const handleTestScreenNotification = async () => {
+    if (typeof Notification === 'undefined') return;
+    let perm = Notification.permission;
+    if (perm === 'default') {
+      perm = await Notification.requestPermission();
+    }
+    if (perm !== 'granted') return;
+    await ensurePushSubscription(me.uid);
+    try {
+      const reg = await navigator.serviceWorker?.ready;
+      if (reg?.showNotification) {
+        await reg.showNotification('NFL Chatter', {
+          body: 'Screen & lock-screen notifications are active!',
+          icon: '/pwa-192x192.png',
+          badge: '/pwa-192x192.png',
+          tag: 'nfl-test-notif',
+        });
+        return;
+      }
+    } catch {
+      // Fallback to window Notification below
+    }
+    new Notification('NFL Chatter', {
+      body: 'Screen notifications are active!',
+    });
   };
 
   const handleToggleSound = async () => {
@@ -539,7 +576,20 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         <label className="flex items-center justify-between gap-3 cursor-pointer">
           <div className="flex items-center gap-2">
             <Bell className="h-4 w-4 text-[#64748b]" />
-            <span className="text-sm text-[#0f172a] dark:text-[#e8eef6]">Browser notifications</span>
+            <div>
+              <span className="block text-sm text-[#0f172a] dark:text-[#e8eef6]">
+                Screen & push notifications
+              </span>
+              <span className="block text-[11px] text-[#64748b] dark:text-[#94a3b8]">
+                {!isWebPushSupported()
+                  ? 'Not supported on this browser'
+                  : Notification.permission === 'denied'
+                    ? 'Blocked in browser/phone settings'
+                    : privateInfo.browserNotifications && Notification.permission === 'granted'
+                      ? 'Active even when app is closed'
+                      : 'Show alerts on screen & lock screen'}
+              </span>
+            </div>
           </div>
           <input
             type="checkbox"
@@ -548,6 +598,16 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             className="h-4 w-4 accent-[#1d6feb]"
           />
         </label>
+        {isWebPushSupported() && Notification.permission !== 'denied' && (
+          <button
+            type="button"
+            onClick={handleTestScreenNotification}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#f1f5f9] dark:bg-[#152334] hover:bg-black/10 dark:hover:bg-white/10 px-3 py-1.5 text-xs font-semibold text-[#1d6feb] dark:text-[#60a5fa] transition-colors cursor-pointer"
+          >
+            <Bell className="h-3.5 w-3.5" />
+            Test screen alert
+          </button>
+        )}
         <label className="flex items-center justify-between gap-3 cursor-pointer">
           <span className="text-sm text-[#0f172a] dark:text-[#e8eef6]">Read receipts</span>
           <input

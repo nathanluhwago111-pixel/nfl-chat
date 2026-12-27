@@ -30,6 +30,7 @@ import {
   unlockAudioEngine,
   type RingController,
 } from '../lib/ringtone';
+import { sendBackgroundPushNotification } from '../lib/pushClient';
 import type { CallDoc, CallMode, UserProfile } from '../lib/types';
 import { Avatar } from './Avatar';
 
@@ -388,6 +389,14 @@ export const CallModal: React.FC<CallModalProps> = ({
         });
 
         setPhase('ringing');
+        sendBackgroundPushNotification({
+          kind: 'call',
+          chatId: callState.chatId,
+          callId: newCallId,
+          title: me.displayName,
+          body: `Incoming ${callState.mode === 'video' ? 'video' : 'voice'} call`,
+          recipientUids: [callState.peer.uid],
+        });
 
         // Auto-cancel unanswered outgoing call after 45 seconds
         ringTimerRef.current = window.setTimeout(() => {
