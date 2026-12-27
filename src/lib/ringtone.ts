@@ -48,10 +48,13 @@ export const RINGTONES: RingtoneOption[] = [
 
 let sharedAudioCtx: AudioContext | null = null;
 let ringAudioEl: HTMLAudioElement | null = null;
+let notifAudioEl: HTMLAudioElement | null = null;
 let audioUnlocked = false;
 let unlockListenersAttached = false;
 const ringtoneWavCache = new Map<string, string>();
 let ringbackWavUrl: string | null = null;
+let msgChimeWavUrl: string | null = null;
+let msgPopWavUrl: string | null = null;
 
 // Tiny silent WAV data URI used solely to prime the persistent <audio> element on first tap/click
 const SILENT_WAV_DATA_URI =
@@ -109,6 +112,16 @@ function getRingAudioElement(): HTMLAudioElement | null {
     ringAudioEl.setAttribute('playsinline', '');
   }
   return ringAudioEl;
+}
+
+function getNotifAudioElement(): HTMLAudioElement | null {
+  if (typeof window === 'undefined') return null;
+  if (!notifAudioEl) {
+    notifAudioEl = new Audio();
+    notifAudioEl.preload = 'auto';
+    notifAudioEl.setAttribute('playsinline', '');
+  }
+  return notifAudioEl;
 }
 
 function encodeMonoWavBlobUrl(samples: Float32Array, sampleRate = SAMPLE_RATE): string {
@@ -328,6 +341,37 @@ function getRingbackWavUrl(): string {
   return ringbackWavUrl;
 }
 
+/**
+ * Generates a crisp, loud two-note message notification chime ("ding-ding!" ~0.42s).
+ */
+function getMessageChimeWavUrl(): string {
+  if (msgChimeWavUrl) return msgChimeWavUrl;
+  const durationSec = 0.46;
+  const samples = new Float32Array(Math.floor(SAMPLE_RATE * durationSec));
+  addNotes(samples, [
+    { start: 0.005, dur: 0.14, freqs: [783.99, 1567.98, 2351.97], decayPow: 1.0, tremoloHz: 0 },
+    { start: 0.115, dur: 0.32, freqs: [1174.66, 2349.32, 3523.98], decayPow: 0.85, tremoloHz: 0 },
+  ]);
+  normalizeLoud(samples, 0.88);
+  msgChimeWavUrl = encodeMonoWavBlobUrl(samples);
+  return msgChimeWavUrl;
+}
+
+/**
+ * Generates a softer, pleasant single pop-chime when receiving a message inside the open chat.
+ */
+function getMessagePopWavUrl(): string {
+  if (msgPopWavUrl) return msgPopWavUrl;
+  const durationSec = 0.24;
+  const samples = new Float32Array(Math.floor(SAMPLE_RATE * durationSec));
+  addNotes(samples, [
+    { start: 0.005, dur: 0.21, freqs: [987.77, 1975.53], decayPow: 1.2, tremoloHz: 0 },
+  ]);
+  normalizeLoud(samples, 0.6);
+  msgPopWavUrl = encodeMonoWavBlobUrl(samples);
+  return msgPopWavUrl;
+}
+
 export function unlockAudioEngine(): void {
   if (typeof window === 'undefined') return;
 
@@ -348,25 +392,26 @@ export function unlockAudioEngine(): void {
     // Ignore unlock failures
   }
 
-  try {
-    const el = getRingAudioElement();
-    if (el && el.paused && !el.dataset.ringActive) {
-      el.src = SILENT_WAV_DATA_URI;
-      el.loop = false;
-      el.volume = 0.01;
-      const p = el.play();
-      if (p) {
-        p.then(() => {
-          if (!el.dataset.ringActive) {
-            el.pause();
-            el.currentTime = 0;
-          }
-          audioUnlocked = true;
-        }).catch(() => {});
+  for (const el of [getRingAudioElement(), getNotifAudioElement()]) {
+    try {
+      if (el && el.paused && !el.dataset.ringActive) {
+        el.src = SILENT_WAV_DATA_URI;
+        el.loop = false;
+        el.volume = 0.01;
+        const p = el.play();
+        if (p) {
+          p.then(() => {
+            if (!el.dataset.ringActive) {
+              el.pause();
+              el.currentTime = 0;
+            }
+            audioUnlocked = true;
+          }).catch(() => {});
+        }
       }
+    } catch {
+      // Ignore element prime failures
     }
-  } catch {
-    // Ignore element prime failures
   }
 }
 
@@ -655,4 +700,71 @@ export function stopRingtonePreview(): void {
     el.currentTime = 0;
     el.onended = null;
   }
+}
+
+function playWebAudioMessageChime(inActiveChat: boolean): void {
+  try {
+    const ctx = getSharedAudioContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+    const now = ctx.currentTime;
+    const notes = inActiveChat
+      ? [{ offset: 0, dur: 0.16, freq: 987.77, peak: 0.28 }]
+      : [
+          { offset: 0, dur: 0.13, freq: 783.99, peak: 0.42 },
+          { offset: 0.11, dur: 0.26, freq: 1174.66, peak: 0.48 },
+        ];
+    for (const n of notes) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(n.freq, now + n.offset);
+      gain.gain.setValueAtTime(0.001, now + n.offset);
+      gain.gain.exponentialRampToValueAtTime(n.peak, now + n.offset + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + n.offset + n.dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + n.offset);
+      osc.stop(now + n.offset + n.dur + 0.02);
+    }
+  } catch {
+    // Ignore Web Audio blocks
+  }
+}
+
+/**
+ * Plays a crisp notification sound when a new message arrives on phone or PC.
+ */
+export function playMessageNotificationSound(inActiveChat = false): void {
+  if (typeof window === 'undefined') return;
+  if (!inActiveChat) {
+    try {
+      navigator.vibrate?.(95);
+    } catch {
+      // Ignore on unsupported devices
+    }
+  }
+
+  const el = getNotifAudioElement();
+  if (el) {
+    el.dataset.ringActive = '1';
+    el.src = inActiveChat ? getMessagePopWavUrl() : getMessageChimeWavUrl();
+    el.loop = false;
+    el.volume = inActiveChat ? 0.72 : 1.0;
+    el.currentTime = 0;
+    el.onended = () => {
+      delete el.dataset.ringActive;
+    };
+    const p = el.play();
+    if (p) {
+      p.catch(() => {
+        delete el.dataset.ringActive;
+        playWebAudioMessageChime(inActiveChat);
+      });
+      return;
+    }
+  }
+  playWebAudioMessageChime(inActiveChat);
 }

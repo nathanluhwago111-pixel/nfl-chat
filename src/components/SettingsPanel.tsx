@@ -528,6 +528,14 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             className="h-4 w-4 accent-[#1d6feb]"
           />
         </label>
+        <button
+          type="button"
+          onClick={() => playNotificationChime(false)}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[#f1f5f9] dark:bg-[#152334] hover:bg-black/10 dark:hover:bg-white/10 px-3 py-1.5 text-xs font-semibold text-[#1d6feb] dark:text-[#60a5fa] transition-colors cursor-pointer"
+        >
+          <Volume2 className="h-3.5 w-3.5" />
+          Test message sound
+        </button>
         <label className="flex items-center justify-between gap-3 cursor-pointer">
           <div className="flex items-center gap-2">
             <Bell className="h-4 w-4 text-[#64748b]" />

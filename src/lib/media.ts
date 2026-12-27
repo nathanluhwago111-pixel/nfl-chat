@@ -1,5 +1,5 @@
 import type { UserProfile } from './types';
-import { getSharedAudioContext } from './ringtone';
+import { playMessageNotificationSound } from './ringtone';
 
 export const MAX_INLINE_DATA_URL_LEN = 350000;
 export const MAX_AVATAR_DATA_URL_LEN = 60000;
@@ -236,32 +236,8 @@ export async function blobToDataUrl(blob: Blob, maxLen = MAX_INLINE_DATA_URL_LEN
   return dataUrl;
 }
 
-export function playNotificationChime(): void {
-  try {
-    const ctx = getSharedAudioContext();
-    if (!ctx) return;
-    if (ctx.state === 'suspended') {
-      void ctx.resume().catch(() => {});
-    }
-    const now = ctx.currentTime;
-
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(587.33, now);
-    osc.frequency.exponentialRampToValueAtTime(880, now + 0.09);
-
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.exponentialRampToValueAtTime(0.24, now + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.26);
-  } catch {
-    // Ignore audio context autoplay blocks
-  }
+export function playNotificationChime(inActiveChat = false): void {
+  playMessageNotificationSound(inActiveChat);
 }
 
 export function formatTimeShort(date: Date | null): string {

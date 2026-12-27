@@ -161,6 +161,10 @@ function NflApp() {
   const initialChatsLoadedRef = useRef(false);
   const savedContactsRef = useRef(savedContacts);
   savedContactsRef.current = savedContacts;
+  const activeChatIdRef = useRef(activeChatId);
+  activeChatIdRef.current = activeChatId;
+  const myChatFlagsRef = useRef(myChatFlags);
+  myChatFlagsRef.current = myChatFlags;
   const notifPrefsRef = useRef({ sound: true, browser: false });
   notifPrefsRef.current = {
     sound: privateInfo?.soundNotifications ?? true,
@@ -387,20 +391,22 @@ function NflApp() {
           for (const chat of list) {
             const prevMs = prevChatTimesRef.current[chat.id] ?? 0;
             const curMs = chat.lastMessageAt?.toMillis?.() ?? 0;
-            const muted = Boolean(myChatFlags[chat.id]?.muted);
+            const muted = Boolean(myChatFlagsRef.current[chat.id]?.muted);
             if (
               curMs > prevMs &&
+              chat.lastMessageSenderId &&
               chat.lastMessageSenderId !== myUid &&
               chat.lastMessageType !== 'system' &&
-              !muted &&
-              (chat.id !== activeChatId || document.visibilityState !== 'visible')
+              !muted
             ) {
-              if (privateInfo?.soundNotifications) {
-                playNotificationChime();
+              const inActiveVisibleChat =
+                chat.id === activeChatIdRef.current && document.visibilityState === 'visible';
+              if (notifPrefsRef.current.sound) {
+                playNotificationChime(inActiveVisibleChat);
               }
               if (
-                privateInfo?.browserNotifications &&
-                document.visibilityState !== 'visible' &&
+                notifPrefsRef.current.browser &&
+                !inActiveVisibleChat &&
                 typeof Notification !== 'undefined' &&
                 Notification.permission === 'granted'
               ) {
@@ -414,9 +420,14 @@ function NflApp() {
                   : chat.type === 'group'
                     ? chat.name || 'NFL Chatter Group'
                     : 'New message on NFL Chatter';
-                new Notification(title, {
+                const n = new Notification(title, {
                   body: isHiddenPeer ? 'New notification' : chat.lastMessageText || 'You received a new message.',
+                  silent: false,
                 });
+                n.onclick = () => {
+                  window.focus();
+                  n.close();
+                };
               }
             }
           }
@@ -434,15 +445,7 @@ function NflApp() {
       (err) => handleFirestoreError(err, OperationType.LIST, path)
     );
     return unsub;
-  }, [
-    authReady,
-    myUid,
-    chatLimit,
-    activeChatId,
-    myChatFlags,
-    privateInfo?.soundNotifications,
-    privateInfo?.browserNotifications,
-  ]);
+  }, [authReady, myUid, chatLimit]);
 
   // Load own member flags per chat
   useEffect(() => {
