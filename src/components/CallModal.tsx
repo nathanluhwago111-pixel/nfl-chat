@@ -17,10 +17,19 @@ import {
   RotateCcw,
   Video,
   VideoOff,
+  Volume2,
+  VolumeX,
   Wifi,
 } from 'lucide-react';
 import { db } from '../lib/firebase';
-import { formatDuration, makeSafeId, playNotificationChime, safeAvatarUrl } from '../lib/media';
+import { formatDuration, makeSafeId, safeAvatarUrl } from '../lib/media';
+import {
+  getSavedRingtoneId,
+  startIncomingRingtone,
+  startOutgoingRingback,
+  unlockAudioEngine,
+  type RingController,
+} from '../lib/ringtone';
 import type { CallDoc, CallMode, UserProfile } from '../lib/types';
 import { Avatar } from './Avatar';
 
@@ -119,6 +128,8 @@ export const CallModal: React.FC<CallModalProps> = ({
   const [muted, setMuted] = useState(false);
   const [cameraOff, setCameraOff] = useState(callState.mode === 'audio');
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [ringerMuted, setRingerMuted] = useState(false);
+  const [ringerBlocked, setRingerBlocked] = useState(false);
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
@@ -132,6 +143,7 @@ export const CallModal: React.FC<CallModalProps> = ({
   const connectTimerRef = useRef<number | null>(null);
   const ringTimerRef = useRef<number | null>(null);
   const disconnectTimerRef = useRef<number | null>(null);
+  const ringControllerRef = useRef<RingController | null>(null);
   const closedRef = useRef(false);
   const hasConnectedRef = useRef(false);
 
@@ -154,6 +166,8 @@ export const CallModal: React.FC<CallModalProps> = ({
 
   const cleanupMedia = () => {
     clearTimers();
+    ringControllerRef.current?.stop();
+    ringControllerRef.current = null;
     unsubsRef.current.forEach((fn) => fn());
     unsubsRef.current = [];
     if (localStreamRef.current) {
@@ -555,15 +569,38 @@ export const CallModal: React.FC<CallModalProps> = ({
     return () => window.clearInterval(timer);
   }, [phase]);
 
-  // Gentle incoming call ringtone chime while ringing
+  // Loud incoming ringtone + vibration, OR outgoing ringback tone while waiting
   useEffect(() => {
-    if (callState.direction !== 'incoming' || phase !== 'ringing' || !soundEnabled) return;
-    playNotificationChime();
-    const interval = window.setInterval(() => {
-      playNotificationChime();
-    }, 2600);
-    return () => window.clearInterval(interval);
-  }, [callState.direction, phase, soundEnabled]);
+    ringControllerRef.current?.stop();
+    ringControllerRef.current = null;
+    setRingerBlocked(false);
+
+    if (!soundEnabled || ringerMuted) return;
+
+    if (callState.direction === 'incoming' && phase === 'ringing') {
+      const ctrl = startIncomingRingtone((blocked) => {
+        setRingerBlocked(blocked);
+      }, getSavedRingtoneId());
+      ringControllerRef.current = ctrl;
+      return () => {
+        ctrl.stop();
+        if (ringControllerRef.current === ctrl) {
+          ringControllerRef.current = null;
+        }
+      };
+    }
+
+    if (callState.direction === 'outgoing' && (phase === 'calling' || phase === 'ringing')) {
+      const ctrl = startOutgoingRingback();
+      ringControllerRef.current = ctrl;
+      return () => {
+        ctrl.stop();
+        if (ringControllerRef.current === ctrl) {
+          ringControllerRef.current = null;
+        }
+      };
+    }
+  }, [callState.direction, phase, soundEnabled, ringerMuted]);
 
   const toggleMute = () => {
     const next = !muted;
@@ -597,8 +634,16 @@ export const CallModal: React.FC<CallModalProps> = ({
               : 'Call ended';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#060f11]/92 backdrop-blur-sm p-4">
-      <audio ref={remoteAudioRef} autoPlay />
+    <div
+      onClick={() => {
+        if (ringerBlocked) {
+          unlockAudioEngine();
+          ringControllerRef.current?.retryUnmute();
+        }
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#060f11]/92 backdrop-blur-sm p-4"
+    >
+      <audio ref={remoteAudioRef} autoPlay playsInline />
       <div className="relative flex h-full max-h-[640px] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-[#0b181b] border border-white/10 text-white animate-sheet-up">
         {callState.mode === 'video' ? (
           <div className="relative flex-1 bg-[#060f11]">
@@ -620,6 +665,20 @@ export const CallModal: React.FC<CallModalProps> = ({
                   {phase === 'failed' && <AlertTriangle className="h-4 w-4" />}
                   {statusLabel}
                 </p>
+                {callState.direction === 'incoming' && phase === 'ringing' && ringerBlocked && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      unlockAudioEngine();
+                      ringControllerRef.current?.retryUnmute();
+                    }}
+                    className="mt-3 inline-flex items-center gap-2 rounded-xl bg-[#f59e0b] px-4 py-2 text-xs font-bold text-[#0f172a] animate-pulse cursor-pointer"
+                  >
+                    <Volume2 className="h-4 w-4" />
+                    Tap to turn on ringtone sound
+                  </button>
+                )}
                 {phase === 'connecting' && (
                   <p className="mt-2 text-[11px] text-white/60">
                     Establishing direct peer-to-peer connection via STUN...
@@ -663,6 +722,20 @@ export const CallModal: React.FC<CallModalProps> = ({
               {phase === 'connected' && <Wifi className="h-4 w-4" />}
               {statusLabel}
             </p>
+            {callState.direction === 'incoming' && phase === 'ringing' && ringerBlocked && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  unlockAudioEngine();
+                  ringControllerRef.current?.retryUnmute();
+                }}
+                className="mt-4 inline-flex items-center gap-2 rounded-xl bg-[#f59e0b] px-4 py-2 text-xs font-bold text-[#0f172a] animate-pulse cursor-pointer"
+              >
+                <Volume2 className="h-4 w-4" />
+                Tap to turn on ringtone sound
+              </button>
+            )}
             {phase === 'connecting' && (
               <p className="mt-2 text-[11px] text-white/60">
                 Establishing direct peer-to-peer connection via STUN...
@@ -716,7 +789,24 @@ export const CallModal: React.FC<CallModalProps> = ({
             <>
               <button
                 type="button"
-                onClick={() => endCall('declined')}
+                onClick={() => {
+                  unlockAudioEngine();
+                  setRingerMuted((m) => !m);
+                }}
+                aria-label={ringerMuted ? 'Unmute ringtone' : 'Silence ringtone'}
+                title={ringerMuted ? 'Unmute ringtone' : 'Silence ringtone'}
+                className={`flex h-12 w-12 items-center justify-center rounded-full transition-colors cursor-pointer ${
+                  ringerMuted ? 'bg-white text-[#0b181b]' : 'bg-white/10 hover:bg-white/20 text-white'
+                }`}
+              >
+                {ringerMuted ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  unlockAudioEngine();
+                  endCall('declined');
+                }}
                 aria-label="Decline call"
                 className="flex h-14 w-14 items-center justify-center rounded-full bg-red-600 hover:bg-red-500 text-white transition-colors cursor-pointer"
               >
@@ -724,9 +814,12 @@ export const CallModal: React.FC<CallModalProps> = ({
               </button>
               <button
                 type="button"
-                onClick={answerIncoming}
+                onClick={() => {
+                  unlockAudioEngine();
+                  answerIncoming();
+                }}
                 aria-label="Accept call"
-                className="flex h-14 w-14 items-center justify-center rounded-full bg-[#1d6feb] hover:bg-[#1558c4] text-white transition-colors cursor-pointer"
+                className="flex h-14 w-14 items-center justify-center rounded-full bg-[#1d6feb] hover:bg-[#1558c4] text-white animate-pulse transition-colors cursor-pointer"
               >
                 <Phone className="h-6 w-6" />
               </button>

@@ -54,6 +54,7 @@ import {
   isUserActivelyOnline,
   playNotificationChime,
 } from './lib/media';
+import { initAudioUnlockListeners, unlockAudioEngine } from './lib/ringtone';
 import {
   applyThemeToDocument,
   DEFAULT_THEME_ID,
@@ -175,8 +176,9 @@ function NflApp() {
     window.localStorage.setItem('nfl_chatter_theme_id', currentTheme.id);
   }, [currentTheme]);
 
-  // Capture ?ref= invite code and listen for network offline/online status
+  // Capture ?ref= invite code, unlock device audio on first tap/key, and track network status
   useEffect(() => {
+    initAudioUnlockListeners();
     try {
       const refParam = new URLSearchParams(window.location.search).get('ref');
       if (refParam) {
@@ -585,9 +587,15 @@ function NflApp() {
             typeof Notification !== 'undefined' &&
             Notification.permission === 'granted'
           ) {
-            new Notification(`Incoming ${incomingRinging.mode} call`, {
+            const n = new Notification(`Incoming ${incomingRinging.mode} call`, {
               body: `${incomingRinging.callerName} is calling you on NFL Chatter.`,
+              requireInteraction: true,
+              silent: false,
             });
+            n.onclick = () => {
+              window.focus();
+              n.close();
+            };
           }
         }
       },
@@ -749,6 +757,7 @@ function NflApp() {
 
   const handleStartCall = (peer: UserProfile, chatId: string, mode: CallMode) => {
     if (!me || peer.uid === me.uid) return;
+    unlockAudioEngine();
     setActiveCall({
       callId: null,
       chatId,

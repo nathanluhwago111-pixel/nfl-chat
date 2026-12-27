@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   EmailAuthProvider,
   reauthenticateWithCredential,
@@ -16,9 +16,12 @@ import {
   Lock,
   LogOut,
   MessageSquare,
+  Music,
   Palette,
+  Play,
   Share2,
   ShieldCheck,
+  Square,
   Trash2,
   Volume2,
 } from 'lucide-react';
@@ -36,6 +39,13 @@ import {
   safeAvatarUrl,
   sanitizeUsername,
 } from '../lib/media';
+import {
+  getSavedRingtoneId,
+  playRingtonePreview,
+  RINGTONES,
+  saveRingtoneId,
+  stopRingtonePreview,
+} from '../lib/ringtone';
 import { APP_THEMES, type AppTheme } from '../lib/themes';
 import type { BlockedEntry, ContactEntry, UserPrivateInfo, UserProfile } from '../lib/types';
 import { Avatar } from './Avatar';
@@ -112,6 +122,30 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const [vaultCode, setVaultCode] = useState('');
   const [showVaultCode, setShowVaultCode] = useState(false);
   const [vaultBusyUid, setVaultBusyUid] = useState('');
+
+  // Call ringtone selection & preview state
+  const [selectedRingtoneId, setSelectedRingtoneId] = useState<string>(() => getSavedRingtoneId());
+  const [previewingRingtoneId, setPreviewingRingtoneId] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      stopRingtonePreview();
+    };
+  }, []);
+
+  const handleSelectRingtone = (id: string) => {
+    const saved = saveRingtoneId(id);
+    setSelectedRingtoneId(saved);
+    if (previewingRingtoneId === saved) {
+      stopRingtonePreview();
+      setPreviewingRingtoneId(null);
+      return;
+    }
+    setPreviewingRingtoneId(saved);
+    playRingtonePreview(saved, () => {
+      setPreviewingRingtoneId((cur) => (cur === saved ? null : cur));
+    });
+  };
 
   const hiddenEntries = Object.values(savedContacts).filter((c) => c.hidden);
   const vaultProbeHash = hashSecretCode(me.uid, vaultCode);
@@ -515,6 +549,101 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             className="h-4 w-4 accent-[#1d6feb]"
           />
         </label>
+        <div className="space-y-2 pt-2">
+          <div className="flex items-center justify-between gap-2">
+            <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1d6feb] dark:text-[#60a5fa]">
+              <Music className="h-3.5 w-3.5" />
+              Call ringtone ({RINGTONES.length})
+            </p>
+            {previewingRingtoneId && (
+              <button
+                type="button"
+                onClick={() => {
+                  stopRingtonePreview();
+                  setPreviewingRingtoneId(null);
+                }}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-500 hover:underline cursor-pointer"
+              >
+                <Square className="h-3 w-3 fill-current" />
+                Stop preview
+              </button>
+            )}
+          </div>
+          <div className="space-y-1.5">
+            {RINGTONES.map((tone) => {
+              const active = tone.id === selectedRingtoneId;
+              const isPlaying = tone.id === previewingRingtoneId;
+              return (
+                <div
+                  key={tone.id}
+                  className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 transition-colors ${
+                    active
+                      ? 'border-[#1d6feb] bg-[#1d6feb]/8'
+                      : 'border-black/8 dark:border-white/8 bg-[#f1f5f9] dark:bg-[#152334]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleSelectRingtone(tone.id)}
+                    className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+                  >
+                    <span
+                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border ${
+                        active
+                          ? 'border-[#1d6feb] bg-[#1d6feb] text-white'
+                          : 'border-[#64748b]/40'
+                      }`}
+                    >
+                      {active && <Check className="h-3 w-3" />}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <p className="truncate text-xs font-semibold text-[#0f172a] dark:text-white">
+                          {tone.name}
+                        </p>
+                        {tone.isDefault && (
+                          <span className="text-[10px] font-medium text-[#1d6feb] dark:text-[#60a5fa]">
+                            (Default)
+                          </span>
+                        )}
+                      </div>
+                      <p className="truncate text-[11px] text-[#64748b] dark:text-[#94a3b8]">
+                        {tone.description}
+                      </p>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isPlaying) {
+                        stopRingtonePreview();
+                        setPreviewingRingtoneId(null);
+                      } else {
+                        setSelectedRingtoneId(saveRingtoneId(tone.id));
+                        setPreviewingRingtoneId(tone.id);
+                        playRingtonePreview(tone.id, () => {
+                          setPreviewingRingtoneId((cur) => (cur === tone.id ? null : cur));
+                        });
+                      }
+                    }}
+                    aria-label={isPlaying ? `Stop ${tone.name}` : `Play ${tone.name}`}
+                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                      isPlaying
+                        ? 'bg-[#1d6feb] text-white'
+                        : 'bg-white dark:bg-[#0d1826] text-[#1d6feb] dark:text-[#60a5fa] hover:opacity-85'
+                    }`}
+                  >
+                    {isPlaying ? (
+                      <Square className="h-3.5 w-3.5 fill-current" />
+                    ) : (
+                      <Play className="h-3.5 w-3.5 fill-current" />
+                    )}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
       </div>
 
       {/* Appearance — Curated Solid & Wallpaper Themes */}

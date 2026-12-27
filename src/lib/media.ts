@@ -1,4 +1,5 @@
 import type { UserProfile } from './types';
+import { getSharedAudioContext } from './ringtone';
 
 export const MAX_INLINE_DATA_URL_LEN = 350000;
 export const MAX_AVATAR_DATA_URL_LEN = 60000;
@@ -237,9 +238,11 @@ export async function blobToDataUrl(blob: Blob, maxLen = MAX_INLINE_DATA_URL_LEN
 
 export function playNotificationChime(): void {
   try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    const ctx = getSharedAudioContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
     const now = ctx.currentTime;
 
     const osc = ctx.createOscillator();
@@ -249,13 +252,13 @@ export function playNotificationChime(): void {
     osc.frequency.exponentialRampToValueAtTime(880, now + 0.09);
 
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.exponentialRampToValueAtTime(0.11, now + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    gain.gain.exponentialRampToValueAtTime(0.24, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
 
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.24);
+    osc.stop(now + 0.26);
   } catch {
     // Ignore audio context autoplay blocks
   }
