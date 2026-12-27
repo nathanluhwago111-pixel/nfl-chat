@@ -627,6 +627,13 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
         URL.revokeObjectURL(speechUrlRef.current);
         speechUrlRef.current = null;
       }
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.cancel();
+        } catch {
+          // Ignore browser speech cancel issues
+        }
+      }
     };
   }, []);
 
@@ -1110,6 +1117,13 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
       URL.revokeObjectURL(speechUrlRef.current);
       speechUrlRef.current = null;
     }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore browser speech cancel issues
+      }
+    }
     setSpeakingMsgId(null);
   };
 
@@ -1143,7 +1157,36 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
       await audio.play();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not play voice reply.';
-      if (!isAuto || !/limit|try again in/i.test(msg)) {
+      const isLimitHit = /limit|try again in|429/i.test(msg);
+      if (
+        isLimitHit &&
+        typeof window !== 'undefined' &&
+        'speechSynthesis' in window &&
+        typeof SpeechSynthesisUtterance !== 'undefined'
+      ) {
+        try {
+          const cleanSpeakText = text
+            .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+            .replace(/https?:\/\/\S+/g, '')
+            .replace(/[`*_#>]+/g, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 3500);
+          if (cleanSpeakText) {
+            window.speechSynthesis.cancel();
+            const utter = new SpeechSynthesisUtterance(cleanSpeakText);
+            utter.rate = 1.02;
+            utter.onend = () => setSpeakingMsgId((cur) => (cur === msgId ? null : cur));
+            utter.onerror = () => setSpeakingMsgId((cur) => (cur === msgId ? null : cur));
+            setSpeakingMsgId(msgId);
+            window.speechSynthesis.speak(utter);
+            return;
+          }
+        } catch {
+          // Fall through to standard message if device speech fails
+        }
+      }
+      if (!isAuto || !isLimitHit) {
         setError(msg);
       }
     } finally {

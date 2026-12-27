@@ -547,7 +547,7 @@ const DEFAULT_NATHAN_VOICE = 'Puck';
 const TTS_MODELS = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'] as const;
 type TtsModelId = (typeof TTS_MODELS)[number];
 
-const MAX_TTS_AUDIO_CACHE = 80;
+const MAX_TTS_AUDIO_CACHE = 200;
 const ttsPreviewSamples = new Set([
   "Hello! I'm Nathan AI speaking with the Puck voice.",
   "Hello! I'm Nathan AI speaking with the Zephyr voice.",
@@ -811,9 +811,67 @@ interface CachedLinksEntry {
   sources: GroundedSource[];
   expiresAt: number;
 }
-const GOOGLE_LINKS_CACHE_MAX = 60;
-const GOOGLE_LINKS_TTL_MS = 20 * 60 * 1000;
+const GOOGLE_LINKS_CACHE_MAX = 200;
+const GOOGLE_LINKS_TTL_MS = 60 * 60 * 1000;
 const googleLinksCache = new Map<string, CachedLinksEntry>();
+const googleLinksInFlight = new Map<string, Promise<GroundedSource[]>>();
+
+interface CachedReplyEntry {
+  text: string;
+  sources: GroundedSource[];
+  expiresAt: number;
+}
+const REPLY_CACHE_MAX = 100;
+const REPLY_CACHE_TTL_MS = 30 * 60 * 1000;
+const singleTurnReplyCache = new Map<string, CachedReplyEntry>();
+
+function normalizeCacheKey(text: string): string {
+  return text.trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 200);
+}
+
+function getCachedReply(query: string): CachedReplyEntry | null {
+  const key = normalizeCacheKey(query);
+  const entry = singleTurnReplyCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt < Date.now()) {
+    singleTurnReplyCache.delete(key);
+    return null;
+  }
+  singleTurnReplyCache.delete(key);
+  singleTurnReplyCache.set(key, entry);
+  return entry;
+}
+
+function setCachedReply(query: string, text: string, sources: GroundedSource[]): void {
+  const cleanText = text.trim();
+  if (!cleanText || cleanText.length > 6000) return;
+  const key = normalizeCacheKey(query);
+  if (singleTurnReplyCache.size >= REPLY_CACHE_MAX) {
+    const oldest = singleTurnReplyCache.keys().next().value;
+    if (oldest) singleTurnReplyCache.delete(oldest);
+  }
+  singleTurnReplyCache.set(key, {
+    text: cleanText,
+    sources: sources.slice(0, 6),
+    expiresAt: Date.now() + REPLY_CACHE_TTL_MS,
+  });
+}
+
+function buildFreeSearchFallbackLinks(query: string): GroundedSource[] {
+  const clean = query.trim().replace(/\s+/g, ' ').slice(0, 120);
+  if (!clean) return [];
+  const encoded = encodeURIComponent(clean);
+  return [
+    {
+      url: `https://www.google.com/search?q=${encoded}`,
+      title: `Search Google: ${clean}`,
+    },
+    {
+      url: `https://www.youtube.com/results?search_query=${encoded}`,
+      title: `Watch on YouTube: ${clean}`,
+    },
+  ];
+}
 
 function isSimpleOrInternalPrompt(text: string): boolean {
   const clean = text.trim().toLowerCase();
@@ -843,14 +901,13 @@ function shouldFetchBackgroundGoogleLinks(text: string): boolean {
 }
 
 function getCachedGoogleLinks(query: string): GroundedSource[] | null {
-  const key = query.trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 180);
+  const key = normalizeCacheKey(query);
   const entry = googleLinksCache.get(key);
   if (!entry) return null;
   if (entry.expiresAt < Date.now()) {
     googleLinksCache.delete(key);
     return null;
   }
-  // Refresh LRU order
   googleLinksCache.delete(key);
   googleLinksCache.set(key, entry);
   return entry.sources;
@@ -858,7 +915,7 @@ function getCachedGoogleLinks(query: string): GroundedSource[] | null {
 
 function setCachedGoogleLinks(query: string, sources: GroundedSource[]): void {
   if (sources.length === 0) return;
-  const key = query.trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 180);
+  const key = normalizeCacheKey(query);
   if (googleLinksCache.size >= GOOGLE_LINKS_CACHE_MAX) {
     const oldestKey = googleLinksCache.keys().next().value;
     if (oldestKey) googleLinksCache.delete(oldestKey);
@@ -869,29 +926,43 @@ function setCachedGoogleLinks(query: string, sources: GroundedSource[]): void {
 async function fetchBackgroundGoogleLinks(query: string): Promise<GroundedSource[]> {
   const cached = getCachedGoogleLinks(query);
   if (cached) return cached;
-  if (Date.now() < searchCooldownUntil) return [];
+  if (Date.now() < searchCooldownUntil) {
+    return buildFreeSearchFallbackLinks(query);
+  }
+
+  const key = normalizeCacheKey(query);
+  const existing = googleLinksInFlight.get(key);
+  if (existing) return existing;
 
   const compactQuery = query.trim().slice(0, 260);
-  try {
-    const result = await ai.interactions.create({
-      model: 'gemini-3.5-flash-lite',
-      input: `Find 3 to 5 real, helpful websites or YouTube tutorial/explainer videos for this question and list them briefly with titles.\nQuestion: ${compactQuery}`,
-      tools: [{ type: 'google_search' as const }],
-      store: false,
-    });
-    const sources = extractUrlCitationsFromSteps(result.steps).slice(0, 6);
-    if (sources.length > 0) {
-      setCachedGoogleLinks(query, sources);
+  const task = (async (): Promise<GroundedSource[]> => {
+    try {
+      const result = await ai.interactions.create({
+        model: 'gemini-3.5-flash-lite',
+        input: `Find 3 to 5 real, helpful websites or YouTube tutorial/explainer videos for this question and list them briefly with titles.\nQuestion: ${compactQuery}`,
+        tools: [{ type: 'google_search' as const }],
+        store: false,
+      });
+      const sources = extractUrlCitationsFromSteps(result.steps).slice(0, 6);
+      if (sources.length > 0) {
+        setCachedGoogleLinks(query, sources);
+        return sources;
+      }
+      return buildFreeSearchFallbackLinks(query);
+    } catch (err: unknown) {
+      if (isRateLimitError(err)) {
+        const waitSec = parseRetryAfterSeconds(err);
+        searchCooldownUntil = Date.now() + waitSec * 1000;
+        console.warn(`Background Google Search links rate-limited; cooling down search for ${waitSec}s.`);
+      }
+      return buildFreeSearchFallbackLinks(query);
+    } finally {
+      googleLinksInFlight.delete(key);
     }
-    return sources;
-  } catch (err: unknown) {
-    if (isRateLimitError(err)) {
-      const waitSec = parseRetryAfterSeconds(err);
-      searchCooldownUntil = Date.now() + waitSec * 1000;
-      console.warn(`Background Google Search links rate-limited; cooling down search for ${waitSec}s.`);
-    }
-    return [];
-  }
+  })();
+
+  googleLinksInFlight.set(key, task);
+  return task;
 }
 
 const app = express();
@@ -1207,6 +1278,26 @@ app.post('/api/nathan-ai', async (req: Request, res: Response) => {
               });
 
         const wantSearch = shouldUseGoogleSearch(latestMsg.text);
+        const canCacheReply =
+          sanitized.length === 1 && !hasLatestAttachments && !wantSearch && latestMsg.text.length >= 6;
+        if (canCacheReply) {
+          const hit = getCachedReply(latestMsg.text);
+          if (hit) {
+            sendEvent({ type: 'delta', text: hit.text });
+            const hitSources =
+              hit.sources.length > 0
+                ? hit.sources
+                : shouldFetchBackgroundGoogleLinks(latestMsg.text)
+                  ? buildFreeSearchFallbackLinks(latestMsg.text)
+                  : [];
+            if (hitSources.length > 0) {
+              sendEvent({ type: 'sources', sources: hitSources });
+            }
+            sendEvent({ type: 'done' });
+            res.end();
+            return;
+          }
+        }
         const bgLinksPromise: Promise<GroundedSource[]> | null =
           !wantSearch && shouldFetchBackgroundGoogleLinks(latestMsg.text)
             ? fetchBackgroundGoogleLinks(latestMsg.text)
@@ -1279,11 +1370,15 @@ app.post('/api/nathan-ai', async (req: Request, res: Response) => {
         }
 
         let hasOutput = false;
+        let fullTextAccum = '';
         const collectedSources = new Map<string, GroundedSource>();
         for await (const event of stream) {
           if (closed) break;
           if (event.event_type === 'step.delta' && event.delta?.type === 'text' && event.delta?.text) {
             hasOutput = true;
+            if (canCacheReply && fullTextAccum.length < 6500) {
+              fullTextAccum += event.delta.text;
+            }
             sendEvent({ type: 'delta', text: event.delta.text });
           } else if (
             event.event_type === 'interaction.completed' &&
@@ -1313,10 +1408,19 @@ app.post('/api/nathan-ai', async (req: Request, res: Response) => {
                 if (!collectedSources.has(src.url)) collectedSources.set(src.url, src);
               }
             }
-            if (collectedSources.size > 0) {
+            if (collectedSources.size === 0 && shouldFetchBackgroundGoogleLinks(latestMsg.text)) {
+              for (const src of buildFreeSearchFallbackLinks(latestMsg.text)) {
+                collectedSources.set(src.url, src);
+              }
+            }
+            const finalSources = Array.from(collectedSources.values()).slice(0, 8);
+            if (canCacheReply && fullTextAccum.trim()) {
+              setCachedReply(latestMsg.text, fullTextAccum, finalSources);
+            }
+            if (finalSources.length > 0) {
               sendEvent({
                 type: 'sources',
-                sources: Array.from(collectedSources.values()).slice(0, 8),
+                sources: finalSources,
               });
             }
             sendEvent({ type: 'done' });
