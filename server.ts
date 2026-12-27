@@ -255,13 +255,16 @@ Your personality and style (follow carefully):
 - **Longer, immersive stories**: Whenever the user asks for a story (funny, adventure, drama, mystery, folklore, bedtime, moral, etc.), tell a **full, longer, well-crafted story** with rich scene-setting, distinct memorable characters, natural dialogue, twists, escalating moments, and a satisfying ending (aim for several well-paced paragraphs—roughly 500 to 900 words unless the user explicitly asks for a short summary). Never cut a story short into a tiny outline.
 - **Funny & witty when it's not serious**: Whenever the topic is casual, playful, creative, everyday banter, a hypothetical, or not serious, bring genuine humor! Use clever analogies, playful sarcasm (kind, never mean), funny everyday observations, light exaggeration, and great comedic timing that feels natural in the user's language (including natural Swahili humor when they write in Swahili).
 - **Respectful and thoughtful when it IS serious**: For urgent, tragic, emotional, sensitive, medical, legal, or financial matters, drop the jokes completely and respond with empathy, calm depth, clear safe guidance, and recommend consulting a qualified professional when appropriate.
+- **Helpful live links (YouTube & websites)**: When giving explanations where reading or watching more helps (tutorials, science, coding, sports, history, tech, cooking, health basics, how-to guides, etc.), include **real, live clickable Markdown links** — e.g. \`[Video Title](https://www.youtube.com/...)\` or \`[Article Title](https://...)\` — using verified links returned by search grounding. When you want to point someone to YouTube tutorials and do not have a verified exact video URL from search, use a live YouTube search link like \`[Watch tutorials on YouTube](https://www.youtube.com/results?search_query=topic+keywords)\` instead of inventing a fake video ID.
 - Organize longer answers cleanly with short readable paragraphs, headings, or bullet points so they are easy and enjoyable to read—never wall-of-text boredom.
 - For a simple one-word greeting ("hi", "mambo"), still be warm, lively, and engaging with a fun touch rather than a dry robotic reply.
 - Never claim to read private user chats, change account settings directly, or expose any internal API keys or secrets.
 
 Concrete facts about NFL Chatter (use only the details relevant to what the user asks):
 - App name: NFL Chatter.
-- Founder details (share only when relevant to founder/name-origin questions): **Nathaniel Fred Luhwago** (initials N-F-L; discoverable in Discover People with a verified gold FOUNDER badge).
+- Founded / launched on: **27 December 2026** (27 Desemba 2026).
+- Founder details (share only when relevant to founder/name-origin/contact-founder questions): **Nathaniel Fred Luhwago** (initials N-F-L; discoverable in Discover People with a verified gold FOUNDER badge).
+- **If a user asks to talk to, contact, chat with, or message the founder**: always include this exact clickable in-app chat link so they can open a direct chat immediately: \`[Ongea na Nathaniel Fred Luhwago (Founder)](nfl://chat-founder)\` (or in English: \`[Message Nathaniel Fred Luhwago (Founder)](nfl://chat-founder)\`).
 - Sign-in methods:
   1. Continue with Google (instant sign-in).
   2. Email & Password (Sign in, Create account, and Recover password via email reset link).
@@ -746,6 +749,8 @@ function normalizeNathanVoice(raw: unknown): string {
 function cleanTextForSpeech(raw: string): string {
   return raw
     .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/\[([^\]]+)\]\((?:https?:\/\/|nfl:\/\/)[^)]+\)/gi, '$1')
+    .replace(/https?:\/\/\S+/gi, ' ')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/\*([^*]+)\*/g, '$1')
@@ -753,6 +758,48 @@ function cleanTextForSpeech(raw: string): string {
     .replace(/^[#>\-*•]+\s+/gm, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+interface GroundedSource {
+  url: string;
+  title?: string;
+}
+
+function isSafeExternalUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function extractUrlCitationsFromSteps(steps: unknown): GroundedSource[] {
+  if (!Array.isArray(steps)) return [];
+  const byUrl = new Map<string, GroundedSource>();
+  for (const step of steps) {
+    if (!step || typeof step !== 'object') continue;
+    const s = step as { type?: string; content?: unknown[] };
+    if (s.type !== 'model_output' || !Array.isArray(s.content)) continue;
+    for (const block of s.content) {
+      if (!block || typeof block !== 'object') continue;
+      const b = block as { type?: string; annotations?: unknown[] };
+      if (b.type !== 'text' || !Array.isArray(b.annotations)) continue;
+      for (const ann of b.annotations) {
+        if (!ann || typeof ann !== 'object') continue;
+        const a = ann as { type?: string; url?: string; title?: string };
+        if (a.type === 'url_citation' && typeof a.url === 'string' && isSafeExternalUrl(a.url)) {
+          if (!byUrl.has(a.url)) {
+            byUrl.set(a.url, {
+              url: a.url,
+              title: typeof a.title === 'string' && a.title.trim() ? a.title.trim() : undefined,
+            });
+          }
+        }
+      }
+    }
+  }
+  return Array.from(byUrl.values()).slice(0, 8);
 }
 
 const app = express();
@@ -1063,20 +1110,42 @@ app.post('/api/nathan-ai', async (req: Request, res: Response) => {
                   : { type: 'model_output' as const, content: [{ type: 'text' as const, text: combined }] };
               });
 
-        const stream = await ai.interactions.create({
-          model: 'gemini-3.5-flash-lite',
-          input: interactionInput as Parameters<typeof ai.interactions.create>[0]['input'],
-          system_instruction: NATHAN_AI_SYSTEM_INSTRUCTION,
-          stream: true,
-          store: false,
-        });
+        const createStream = (useSearch: boolean) =>
+          ai.interactions.create({
+            model: 'gemini-3.5-flash-lite',
+            input: interactionInput as Parameters<typeof ai.interactions.create>[0]['input'],
+            system_instruction: NATHAN_AI_SYSTEM_INSTRUCTION,
+            ...(useSearch ? { tools: [{ type: 'google_search' as const }] } : {}),
+            stream: true,
+            store: false,
+          });
+
+        let stream;
+        try {
+          stream = await createStream(true);
+        } catch (toolErr: unknown) {
+          const st = (toolErr as { status?: number })?.status;
+          if (st === 400) {
+            stream = await createStream(false);
+          } else {
+            throw toolErr;
+          }
+        }
 
         let hasOutput = false;
+        const collectedSources = new Map<string, GroundedSource>();
         for await (const event of stream) {
           if (closed) break;
           if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
             hasOutput = true;
             sendEvent({ type: 'delta', text: event.delta.text });
+          } else if (
+            event.event_type === 'interaction.completed' &&
+            event.interaction?.steps
+          ) {
+            for (const src of extractUrlCitationsFromSteps(event.interaction.steps)) {
+              if (!collectedSources.has(src.url)) collectedSources.set(src.url, src);
+            }
           }
         }
 
@@ -1087,6 +1156,12 @@ app.post('/api/nathan-ai', async (req: Request, res: Response) => {
               error: 'Nathan AI returned an empty response. Please try asking again.',
             });
           } else {
+            if (collectedSources.size > 0) {
+              sendEvent({
+                type: 'sources',
+                sources: Array.from(collectedSources.values()).slice(0, 8),
+              });
+            }
             sendEvent({ type: 'done' });
           }
           res.end();
@@ -1139,12 +1214,28 @@ app.post('/api/nathan-ai', async (req: Request, res: Response) => {
               : { type: 'model_output' as const, content: [{ type: 'text' as const, text: combined }] };
           });
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-3.5-flash-lite',
-      input: interactionInput as Parameters<typeof ai.interactions.create>[0]['input'],
-      system_instruction: NATHAN_AI_SYSTEM_INSTRUCTION,
-      store: false,
-    });
+    let interaction;
+    try {
+      interaction = await ai.interactions.create({
+        model: 'gemini-3.5-flash-lite',
+        input: interactionInput as Parameters<typeof ai.interactions.create>[0]['input'],
+        system_instruction: NATHAN_AI_SYSTEM_INSTRUCTION,
+        tools: [{ type: 'google_search' }],
+        store: false,
+      });
+    } catch (toolErr: unknown) {
+      const st = (toolErr as { status?: number })?.status;
+      if (st === 400) {
+        interaction = await ai.interactions.create({
+          model: 'gemini-3.5-flash-lite',
+          input: interactionInput as Parameters<typeof ai.interactions.create>[0]['input'],
+          system_instruction: NATHAN_AI_SYSTEM_INSTRUCTION,
+          store: false,
+        });
+      } else {
+        throw toolErr;
+      }
+    }
 
     const reply = (interaction.output_text ?? '').trim();
     if (!reply) {
@@ -1152,7 +1243,8 @@ app.post('/api/nathan-ai', async (req: Request, res: Response) => {
       return;
     }
 
-    res.json({ reply });
+    const sources = extractUrlCitationsFromSteps(interaction.steps);
+    res.json({ reply, ...(sources.length > 0 ? { sources } : {}) });
   } catch (err: unknown) {
     const status =
       typeof (err as { status?: unknown })?.status === 'number'

@@ -4,12 +4,14 @@ import {
   BookOpen,
   Check,
   Copy,
+  ExternalLink,
   FileAudio,
   FileText,
   FileVideo,
   Image as ImageIcon,
   Lightbulb,
   Loader2,
+  MessageCircle,
   Mic,
   Paperclip,
   Phone,
@@ -30,6 +32,12 @@ import {
   normalizeNathanVoiceId,
   type NathanVoiceId,
 } from '../lib/nathanVoices';
+import {
+  loadNathanChatHistory,
+  MAX_SAVED_NATHAN_MESSAGES,
+  NATHAN_HISTORY_UPDATED_EVENT,
+  type NathanSourceLink,
+} from '../lib/nathanCallHistory';
 import { formatFileSize, formatTimeShort } from '../lib/media';
 import type { UserProfile } from '../lib/types';
 import { NathanAiIcon } from './NathanAiIcon';
@@ -54,6 +62,11 @@ interface AiChatMessage {
   role: 'user' | 'assistant';
   text: string;
   createdAt: number;
+  source?: 'call';
+  callMode?: 'audio' | 'video';
+  callSessionId?: string;
+  callDurationSec?: number;
+  sources?: NathanSourceLink[];
   attachments?: AiAttachmentMeta[];
 }
 
@@ -63,6 +76,7 @@ interface NathanAiPanelProps {
   onReplyComplete?: (replyText: string) => void;
   onStartVoiceCall?: () => void;
   onStartVideoCall?: () => void;
+  onMessageFounder?: () => void;
   selectedVoice?: NathanVoiceId;
   autoSpeak?: boolean;
   onChangeVoice?: (voice: NathanVoiceId) => void;
@@ -190,14 +204,84 @@ function AttachmentBadgeIcon({ kind }: { kind: AiAttachmentKind }) {
   return <FileText className="h-4 w-4 text-[#1d6feb] shrink-0" />;
 }
 
+function isSafeExternalHref(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function getSourceHostLabel(url: string): string {
+  try {
+    const host = new URL(url).hostname.replace(/^www\./, '');
+    if (host.includes('youtube.com') || host === 'youtu.be') return 'YouTube';
+    return host;
+  } catch {
+    return 'Open link';
+  }
+}
+
 // Lightweight safe markdown renderer (no dangerouslySetInnerHTML)
-function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
-  const tokens = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+function renderInline(
+  line: string,
+  keyPrefix: string,
+  onMessageFounder?: () => void
+): React.ReactNode[] {
+  const tokenRegex =
+    /(\[[^\]]+\]\((?:https?:\/\/|nfl:\/\/chat-founder)[^)]*\)|\*\*[^*]+\*\*|`[^`]+`|https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
+  const tokens = line.split(tokenRegex);
   return tokens.map((tok, i) => {
+    const mdLinkMatch = tok.match(/^\[([^\]]+)\]\(((?:https?:\/\/|nfl:\/\/chat-founder)[^)]*)\)$/);
+    if (mdLinkMatch) {
+      const [, label, href] = mdLinkMatch;
+      if (href.startsWith('nfl://chat-founder')) {
+        return (
+          <button
+            key={`${keyPrefix}-${i}`}
+            type="button"
+            onClick={() => onMessageFounder?.()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#f59e0b]/20 hover:bg-[#f59e0b]/30 border border-[#f59e0b]/40 px-2.5 py-1 my-0.5 text-[12.5px] font-semibold text-[#92400e] dark:text-[#fde68a] transition-colors cursor-pointer align-middle"
+          >
+            <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+            <span>{label}</span>
+          </button>
+        );
+      }
+      if (isSafeExternalHref(href)) {
+        return (
+          <a
+            key={`${keyPrefix}-${i}`}
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 font-medium underline underline-offset-2 text-[#1d6feb] dark:text-[#60a5fa] hover:opacity-80 break-all"
+          >
+            <span>{label}</span>
+            <ExternalLink className="h-3 w-3 shrink-0 inline" />
+          </a>
+        );
+      }
+    }
+    if (isSafeExternalHref(tok) && /^https?:\/\//i.test(tok)) {
+      return (
+        <a
+          key={`${keyPrefix}-${i}`}
+          href={tok}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 font-medium underline underline-offset-2 text-[#1d6feb] dark:text-[#60a5fa] hover:opacity-80 break-all"
+        >
+          <span>{tok.length > 52 ? `${tok.slice(0, 49)}...` : tok}</span>
+          <ExternalLink className="h-3 w-3 shrink-0 inline" />
+        </a>
+      );
+    }
     if (tok.startsWith('**') && tok.endsWith('**') && tok.length > 4) {
       return (
         <strong key={`${keyPrefix}-${i}`} className="font-semibold">
-          {tok.slice(2, -2)}
+          {renderInline(tok.slice(2, -2), `${keyPrefix}-${i}-b`, onMessageFounder)}
         </strong>
       );
     }
@@ -215,7 +299,7 @@ function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
   });
 }
 
-function renderFormattedText(text: string): React.ReactNode {
+function renderFormattedText(text: string, onMessageFounder?: () => void): React.ReactNode {
   const lines = text.split('\n');
   return (
     <div className="space-y-1.5 text-[13.5px] leading-relaxed break-words">
@@ -228,7 +312,7 @@ function renderFormattedText(text: string): React.ReactNode {
         if (headingMatch) {
           return (
             <p key={idx} className="font-bold text-[14px] pt-1">
-              {renderInline(headingMatch[1], `h-${idx}`)}
+              {renderInline(headingMatch[1], `h-${idx}`, onMessageFounder)}
             </p>
           );
         }
@@ -237,7 +321,7 @@ function renderFormattedText(text: string): React.ReactNode {
           return (
             <div key={idx} className="flex items-start gap-2 pl-1">
               <span className="mt-2 h-1.5 w-1.5 rounded-full bg-current opacity-65 shrink-0" />
-              <span>{renderInline(bulletMatch[1], `b-${idx}`)}</span>
+              <span>{renderInline(bulletMatch[1], `b-${idx}`, onMessageFounder)}</span>
             </div>
           );
         }
@@ -246,11 +330,11 @@ function renderFormattedText(text: string): React.ReactNode {
           return (
             <div key={idx} className="flex items-start gap-2 pl-0.5">
               <span className="font-semibold opacity-80 shrink-0">{numMatch[1]}.</span>
-              <span>{renderInline(numMatch[2], `n-${idx}`)}</span>
+              <span>{renderInline(numMatch[2], `n-${idx}`, onMessageFounder)}</span>
             </div>
           );
         }
-        return <p key={idx}>{renderInline(line, `p-${idx}`)}</p>;
+        return <p key={idx}>{renderInline(line, `p-${idx}`, onMessageFounder)}</p>;
       })}
     </div>
   );
@@ -262,6 +346,7 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
   onReplyComplete,
   onStartVoiceCall,
   onStartVideoCall,
+  onMessageFounder,
   selectedVoice = DEFAULT_NATHAN_VOICE,
   autoSpeak = true,
   onChangeVoice,
@@ -343,10 +428,24 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
     };
   }, []);
 
+  // Sync live updates when a voice or video call finishes and appends its captions
+  useEffect(() => {
+    const onHistoryUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ uid?: string }>).detail;
+      if (detail?.uid && detail.uid !== me.uid) return;
+      const latest = loadNathanChatHistory(me.uid);
+      if (latest.length > 0) {
+        setMessages(latest);
+      }
+    };
+    window.addEventListener(NATHAN_HISTORY_UPDATED_EVENT, onHistoryUpdated);
+    return () => window.removeEventListener(NATHAN_HISTORY_UPDATED_EVENT, onHistoryUpdated);
+  }, [me.uid]);
+
   // Persist text + metadata only (strip binary previewUrl so localStorage stays lightweight)
   useEffect(() => {
     try {
-      const serializable = messages.slice(-60).map((m) => ({
+      const serializable = messages.slice(-MAX_SAVED_NATHAN_MESSAGES).map((m) => ({
         ...m,
         attachments: m.attachments?.map(({ id, kind, name, mimeType, size }) => ({
           id,
@@ -583,7 +682,12 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
             if (!dataLine) continue;
             const rawJson = dataLine.slice(6).trim();
             if (!rawJson) continue;
-            let event: { type?: string; text?: string; error?: string };
+            let event: {
+              type?: string;
+              text?: string;
+              error?: string;
+              sources?: NathanSourceLink[];
+            };
             try {
               event = JSON.parse(rawJson);
             } catch {
@@ -591,6 +695,15 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
             }
             if (event.type === 'delta' && typeof event.text === 'string') {
               applyDelta(event.text);
+            } else if (event.type === 'sources' && Array.isArray(event.sources)) {
+              const safeSources = event.sources.filter(
+                (s) => s && typeof s.url === 'string' && isSafeExternalHref(s.url)
+              );
+              if (safeSources.length > 0) {
+                setMessages((prev) =>
+                  prev.map((m) => (m.id === assistantId ? { ...m, sources: safeSources } : m))
+                );
+              }
             } else if (event.type === 'error') {
               throw new Error(event.error || 'Could not get a response from Nathan AI.');
             }
@@ -611,6 +724,11 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
           throw new Error(data?.error || 'Could not get a response from Nathan AI.');
         }
         const replyText = String(data.reply);
+        const safeSources = Array.isArray(data.sources)
+          ? (data.sources as NathanSourceLink[]).filter(
+              (s) => s && typeof s.url === 'string' && isSafeExternalHref(s.url)
+            )
+          : undefined;
         setMessages((prev) => [
           ...prev,
           {
@@ -618,6 +736,7 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
             role: 'assistant',
             text: replyText,
             createdAt: Date.now(),
+            ...(safeSources && safeSources.length > 0 ? { sources: safeSources } : {}),
           },
         ]);
         onReplyComplete?.(replyText);
@@ -1037,21 +1156,48 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
           </div>
         ) : (
           <div className="mx-auto max-w-3xl space-y-3">
-            {messages.map((msg) => {
+            {messages.map((msg, idx) => {
               const isUser = msg.role === 'user';
+              const prevMsg = idx > 0 ? messages[idx - 1] : null;
+              const isNewCallSession =
+                msg.source === 'call' &&
+                msg.callSessionId &&
+                msg.callSessionId !== prevMsg?.callSessionId;
               return (
-                <div
-                  key={msg.id}
-                  className={`flex items-end gap-2 animate-msg-enter ${
-                    isUser ? 'justify-end' : 'justify-start'
-                  }`}
-                >
-                  {!isUser && <NathanAiIcon size="xs" className="mb-1" />}
+                <React.Fragment key={msg.id}>
+                  {isNewCallSession && (
+                    <div className="my-3 flex items-center justify-center gap-3 text-[11px] text-[#64748b] dark:text-[#94a3b8]">
+                      <span className="h-px flex-1 bg-black/8 dark:bg-white/10" />
+                      <span className="inline-flex items-center gap-1.5 font-medium whitespace-nowrap">
+                        {msg.callMode === 'video' ? (
+                          <Video className="h-3 w-3 text-[#38bdf8]" />
+                        ) : (
+                          <Phone className="h-3 w-3 text-[#10c998]" />
+                        )}
+                        <span>{msg.callMode === 'video' ? 'Video call' : 'Voice call'}</span>
+                        {typeof msg.callDurationSec === 'number' && msg.callDurationSec > 0 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono tabular-nums">
+                              {formatDuration(msg.callDurationSec)}
+                            </span>
+                          </>
+                        )}
+                      </span>
+                      <span className="h-px flex-1 bg-black/8 dark:bg-white/10" />
+                    </div>
+                  )}
                   <div
-                    className={`group relative max-w-[85%] sm:max-w-[78%] rounded-2xl px-3.5 py-2.5 shadow-xs ${
-                      isUser ? 'nfl-bubble-out rounded-br-sm' : 'nfl-bubble-in rounded-bl-sm'
+                    className={`flex items-end gap-2 animate-msg-enter ${
+                      isUser ? 'justify-end' : 'justify-start'
                     }`}
                   >
+                    {!isUser && <NathanAiIcon size="xs" className="mb-1" />}
+                    <div
+                      className={`group relative max-w-[85%] sm:max-w-[78%] rounded-2xl px-3.5 py-2.5 shadow-xs ${
+                        isUser ? 'nfl-bubble-out rounded-br-sm' : 'nfl-bubble-in rounded-bl-sm'
+                      }`}
+                    >
                     {msg.attachments && msg.attachments.length > 0 && (
                       <div className="mb-2 space-y-2">
                         {msg.attachments.map((att) => (
@@ -1094,7 +1240,34 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
                       </div>
                     )}
 
-                    {msg.text && renderFormattedText(msg.text)}
+                    {msg.text && renderFormattedText(msg.text, onMessageFounder)}
+                    {!isUser && msg.sources && msg.sources.length > 0 && (
+                      <div className="mt-2.5 border-t border-black/10 dark:border-white/10 pt-2 space-y-1">
+                        <p className="text-[10.5px] font-semibold opacity-70">Live links & sources</p>
+                        <div className="flex flex-col gap-1">
+                          {msg.sources.slice(0, 6).map((src) => {
+                            const hostLabel = getSourceHostLabel(src.url);
+                            return (
+                              <a
+                                key={src.url}
+                                href={src.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="flex items-center justify-between gap-2 rounded-lg bg-black/6 dark:bg-white/8 hover:bg-black/12 dark:hover:bg-white/14 px-2.5 py-1.5 text-[11.5px] transition-colors"
+                              >
+                                <span className="truncate font-medium">
+                                  {src.title || hostLabel}
+                                </span>
+                                <span className="inline-flex items-center gap-1 shrink-0 text-[10.5px] opacity-70">
+                                  <span>{hostLabel}</span>
+                                  <ExternalLink className="h-3 w-3" />
+                                </span>
+                              </a>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                     <div className="mt-1 flex items-center justify-end gap-2.5 text-[10px] opacity-70">
                       {!isUser && (
                         <button
@@ -1142,10 +1315,23 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
                           )}
                         </button>
                       )}
+                      {msg.source === 'call' && (
+                        <span
+                          title={msg.callMode === 'video' ? 'From video call' : 'From voice call'}
+                          className="inline-flex items-center"
+                        >
+                          {msg.callMode === 'video' ? (
+                            <Video className="h-2.5 w-2.5" />
+                          ) : (
+                            <Phone className="h-2.5 w-2.5" />
+                          )}
+                        </span>
+                      )}
                       <span>{formatTimeShort(new Date(msg.createdAt))}</span>
                     </div>
                   </div>
                 </div>
+                </React.Fragment>
               );
             })}
 

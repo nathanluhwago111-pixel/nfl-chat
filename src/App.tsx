@@ -1696,6 +1696,15 @@ function NflApp() {
               setNathanCallMode('video');
               setNathanCallOpen(true);
             }}
+            onMessageFounder={() => {
+              const founder = directory.find((u) => u.isFounder) || null;
+              if (founder) {
+                setNathanAiOpen(false);
+                void handleStartDirect(founder);
+              } else {
+                setNewChatOpen(true);
+              }
+            }}
             selectedVoice={privateInfo.nathanAiVoice}
             autoSpeak={privateInfo.nathanAiAutoSpeak !== false}
             onChangeVoice={(voice) => {

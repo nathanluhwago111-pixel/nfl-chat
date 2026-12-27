@@ -27,6 +27,10 @@ import {
   type NathanAvatarConfig,
 } from '../lib/nathanAvatar';
 import {
+  appendCallTranscriptToChat,
+  type NathanCallTranscriptEntry,
+} from '../lib/nathanCallHistory';
+import {
   DEFAULT_NATHAN_VOICE,
   normalizeNathanVoiceId,
   type NathanVoiceId,
@@ -180,7 +184,27 @@ export const NathanAiCallModal: React.FC<NathanAiCallModalProps> = ({
   const autoHangupHardTimerRef = useRef<number | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const fullTranscriptsRef = useRef<Array<NathanCallTranscriptEntry & { isFinal: boolean }>>([]);
+  const callSavedRef = useRef(false);
+  const callModeRef = useRef<NathanCallMode>(initialMode);
+  callModeRef.current = callMode;
   const transcriptsEndRef = useRef<HTMLDivElement | null>(null);
+
+  const persistCurrentCallTranscript = useCallback(() => {
+    if (callSavedRef.current) return;
+    const entries = fullTranscriptsRef.current;
+    if (entries.length === 0) return;
+    callSavedRef.current = true;
+    const duration = connectedAtRef.current
+      ? Math.floor((Date.now() - connectedAtRef.current) / 1000)
+      : 0;
+    appendCallTranscriptToChat(
+      me.uid,
+      entries.map(({ id, speaker, text, createdAt }) => ({ id, speaker, text, createdAt })),
+      callModeRef.current,
+      duration
+    );
+  }, [me.uid]);
 
   const triggerGesture = useCallback((next: AvatarGesture, durationMs = 3600) => {
     setGesture(next);
@@ -288,6 +312,7 @@ export const NathanAiCallModal: React.FC<NathanAiCallModalProps> = ({
   };
 
   const cleanupResources = () => {
+    persistCurrentCallTranscript();
     closedRef.current = true;
     readyRef.current = false;
 
@@ -368,6 +393,27 @@ export const NathanAiCallModal: React.FC<NathanAiCallModalProps> = ({
   const appendTranscript = (speaker: 'user' | 'ai', chunk: string, finalize = false) => {
     const clean = chunk;
     if (!clean && !finalize) return;
+    const nowTs = Date.now();
+
+    // Record full un-truncated transcript for saving to Nathan AI chat history
+    const full = fullTranscriptsRef.current;
+    const fullLast = full[full.length - 1];
+    if (fullLast && fullLast.speaker === speaker && !fullLast.isFinal) {
+      fullLast.text = `${fullLast.text}${clean}`;
+      fullLast.isFinal = finalize;
+    } else if (clean.trim()) {
+      for (let i = 0; i < full.length; i++) {
+        if (!full[i].isFinal) full[i].isFinal = true;
+      }
+      full.push({
+        id: `${speaker}_${nowTs}_${Math.random().toString(36).slice(2, 6)}`,
+        speaker,
+        text: clean.trimStart(),
+        createdAt: nowTs,
+        isFinal: finalize,
+      });
+    }
+
     setTranscripts((prev) => {
       const next = [...prev];
       const last = next[next.length - 1];
@@ -384,7 +430,7 @@ export const NathanAiCallModal: React.FC<NathanAiCallModalProps> = ({
           }
         }
         next.push({
-          id: `${speaker}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          id: `${speaker}_${nowTs}_${Math.random().toString(36).slice(2, 6)}`,
           speaker,
           text: clean.trimStart(),
           isFinal: finalize,
@@ -395,6 +441,13 @@ export const NathanAiCallModal: React.FC<NathanAiCallModalProps> = ({
   };
 
   const markLatestAiFinal = () => {
+    const full = fullTranscriptsRef.current;
+    for (let i = full.length - 1; i >= 0; i--) {
+      if (full[i].speaker === 'ai' && !full[i].isFinal) {
+        full[i].isFinal = true;
+        break;
+      }
+    }
     setTranscripts((prev) => {
       const next = [...prev];
       for (let i = next.length - 1; i >= 0; i--) {
@@ -411,6 +464,8 @@ export const NathanAiCallModal: React.FC<NathanAiCallModalProps> = ({
     closedRef.current = false;
     readyRef.current = false;
     connectedAtRef.current = null;
+    fullTranscriptsRef.current = [];
+    callSavedRef.current = false;
     setPhase('connecting');
     setStatusNote(initialMode === 'video' ? 'Starting video call...' : 'Calling Nathan AI...');
     setErrorMsg('');
@@ -638,6 +693,7 @@ export const NathanAiCallModal: React.FC<NathanAiCallModalProps> = ({
 
           if (msg.type === 'ended') {
             readyRef.current = false;
+            persistCurrentCallTranscript();
             setPhase((prev) => (prev === 'error' ? prev : 'ended'));
             setStatusNote('Call ended');
           }
