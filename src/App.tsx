@@ -160,12 +160,15 @@ function NflApp() {
   const [hideTarget, setHideTarget] = useState<UserProfile | null>(null);
   const [inAppAlert, setInAppAlert] = useState<{
     id: string;
-    chatId: string;
+    target: 'chat' | 'nathan-ai';
+    chatId?: string;
     title: string;
     body: string;
   } | null>(null);
   const inAppAlertTimerRef = useRef<number | null>(null);
   const usersByIdRef = useRef<Record<string, UserProfile>>({});
+  const nathanAiOpenRef = useRef(false);
+  nathanAiOpenRef.current = nathanAiOpen;
 
   const pendingRegMetaRef = useRef<{ fullName?: string; username?: string; phone?: string } | undefined>(
     undefined
@@ -488,6 +491,7 @@ function NflApp() {
                 }
                 setInAppAlert({
                   id: `${chat.id}_${curMs}`,
+                  target: 'chat',
                   chatId: chat.id,
                   title: alertTitle,
                   body: alertBody,
@@ -1587,9 +1591,7 @@ function NflApp() {
             onHideContact={setHideTarget}
             onUnhideContact={handleUnhideContactUser}
           />
-        ) : nathanAiOpen ? (
-          <NathanAiPanel me={me} onBack={() => setNathanAiOpen(false)} />
-        ) : (
+        ) : !nathanAiOpen ? (
           <div className="chat-wallpaper flex h-full flex-col items-center justify-center px-8 text-center">
             <NflLogo size="lg" />
             <h2 className="mt-5 text-2xl font-bold tracking-tight text-[#0f172a] dark:text-white">
@@ -1638,7 +1640,55 @@ function NflApp() {
               <PWAInstallButton label="Install It" />
             </div>
           </div>
-        )}
+        ) : null}
+
+        <div className={nathanAiOpen && !activeChat ? 'flex h-full flex-col' : 'hidden'}>
+          <NathanAiPanel
+            me={me}
+            onBack={() => setNathanAiOpen(false)}
+            onReplyComplete={(replyText) => {
+              const viewingNathan =
+                nathanAiOpenRef.current &&
+                !activeChatIdRef.current &&
+                document.visibilityState === 'visible';
+              if (notifPrefsRef.current.sound) {
+                playNotificationChime(viewingNathan);
+              }
+              if (!viewingNathan) {
+                const preview = replyText.replace(/\s+/g, ' ').trim().slice(0, 140) || 'New reply from Nathan AI';
+                if (inAppAlertTimerRef.current) {
+                  window.clearTimeout(inAppAlertTimerRef.current);
+                }
+                setInAppAlert({
+                  id: `ai_${Date.now()}`,
+                  target: 'nathan-ai',
+                  title: 'Nathan AI',
+                  body: preview,
+                });
+                inAppAlertTimerRef.current = window.setTimeout(() => {
+                  setInAppAlert(null);
+                }, 5500);
+
+                if (
+                  notifPrefsRef.current.browser &&
+                  typeof Notification !== 'undefined' &&
+                  Notification.permission === 'granted'
+                ) {
+                  const n = new Notification('Nathan AI', {
+                    body: preview,
+                    silent: false,
+                  });
+                  n.onclick = () => {
+                    window.focus();
+                    setActiveChatId(null);
+                    setNathanAiOpen(true);
+                    n.close();
+                  };
+                }
+              }
+            }}
+          />
+        </div>
       </main>
 
       {newChatOpen && (
@@ -1708,11 +1758,16 @@ function NflApp() {
             <button
               type="button"
               onClick={() => {
-                const targetChatId = inAppAlert.chatId;
+                const alert = inAppAlert;
                 setInAppAlert(null);
-                setTab('chats');
-                setNathanAiOpen(false);
-                setActiveChatId(targetChatId);
+                if (alert.target === 'nathan-ai') {
+                  setActiveChatId(null);
+                  setNathanAiOpen(true);
+                } else if (alert.chatId) {
+                  setTab('chats');
+                  setNathanAiOpen(false);
+                  setActiveChatId(alert.chatId);
+                }
               }}
               className="flex flex-1 items-center gap-3 min-w-0 text-left cursor-pointer"
             >

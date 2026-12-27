@@ -48,6 +48,7 @@ interface AiChatMessage {
 interface NathanAiPanelProps {
   me: UserProfile;
   onBack: () => void;
+  onReplyComplete?: (replyText: string) => void;
 }
 
 const MAX_ATTACHMENTS = 4;
@@ -237,7 +238,11 @@ function renderFormattedText(text: string): React.ReactNode {
   );
 }
 
-export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({ me, onBack }) => {
+export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
+  me,
+  onBack,
+  onReplyComplete,
+}) => {
   const storageKey = `nfl_nathan_ai_${me.uid}`;
   const [messages, setMessages] = useState<AiChatMessage[]>(() => {
     try {
@@ -529,20 +534,23 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({ me, onBack }) => {
         if (!hasInsertedBubble || !accumulated.trim()) {
           throw new Error('Nathan AI returned an empty response. Please try asking again.');
         }
+        onReplyComplete?.(accumulated.trim());
       } else {
         const data = await res.json().catch(() => ({}));
         if (!data?.reply) {
           throw new Error(data?.error || 'Could not get a response from Nathan AI.');
         }
+        const replyText = String(data.reply);
         setMessages((prev) => [
           ...prev,
           {
             id: assistantId,
             role: 'assistant',
-            text: String(data.reply),
+            text: replyText,
             createdAt: Date.now(),
           },
         ]);
+        onReplyComplete?.(replyText);
       }
     } catch (err) {
       if (hasInsertedBubble && !accumulated.trim()) {
