@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
@@ -340,6 +340,208 @@ function renderFormattedText(text: string, onMessageFounder?: () => void): React
   );
 }
 
+interface NathanMessageRowProps {
+  msg: AiChatMessage;
+  isNewCallSession: boolean;
+  isSpeaking: boolean;
+  isLoadingAudio: boolean;
+  isCopied: boolean;
+  onMessageFounder?: () => void;
+  onListen: (msgId: string, text: string) => void;
+  onCopy: (msg: AiChatMessage) => void;
+}
+
+const NathanMessageRow = memo<NathanMessageRowProps>(
+  ({
+    msg,
+    isNewCallSession,
+    isSpeaking,
+    isLoadingAudio,
+    isCopied,
+    onMessageFounder,
+    onListen,
+    onCopy,
+  }) => {
+    const isUser = msg.role === 'user';
+    const renderedBody = useMemo(
+      () => (msg.text ? renderFormattedText(msg.text, onMessageFounder) : null),
+      [msg.text, onMessageFounder]
+    );
+    return (
+      <React.Fragment>
+        {isNewCallSession && (
+          <div className="my-3 flex items-center justify-center gap-3 text-[11px] text-[#64748b] dark:text-[#94a3b8]">
+            <span className="h-px flex-1 bg-black/8 dark:bg-white/10" />
+            <span className="inline-flex items-center gap-1.5 font-medium whitespace-nowrap">
+              {msg.callMode === 'video' ? (
+                <Video className="h-3 w-3 text-[#38bdf8]" />
+              ) : (
+                <Phone className="h-3 w-3 text-[#10c998]" />
+              )}
+              <span>{msg.callMode === 'video' ? 'Video call' : 'Voice call'}</span>
+              {typeof msg.callDurationSec === 'number' && msg.callDurationSec > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums">
+                    {formatDuration(msg.callDurationSec)}
+                  </span>
+                </>
+              )}
+            </span>
+            <span className="h-px flex-1 bg-black/8 dark:bg-white/10" />
+          </div>
+        )}
+        <div
+          className={`flex items-end gap-2 animate-msg-enter ${
+            isUser ? 'justify-end' : 'justify-start'
+          }`}
+        >
+          {!isUser && <NathanAiIcon size="xs" className="mb-1" />}
+          <div
+            className={`group relative max-w-[85%] sm:max-w-[78%] rounded-2xl px-3.5 py-2.5 shadow-xs ${
+              isUser ? 'nfl-bubble-out rounded-br-sm' : 'nfl-bubble-in rounded-bl-sm'
+            }`}
+          >
+            {msg.attachments && msg.attachments.length > 0 && (
+              <div className="mb-2 space-y-2">
+                {msg.attachments.map((att) => (
+                  <div key={att.id}>
+                    {att.kind === 'image' && att.previewUrl ? (
+                      <img
+                        src={att.previewUrl}
+                        alt={att.name}
+                        className="max-h-60 rounded-xl object-cover border border-white/15"
+                      />
+                    ) : att.kind === 'video' && att.previewUrl ? (
+                      <video
+                        src={att.previewUrl}
+                        controls
+                        className="max-h-64 w-full rounded-xl bg-black"
+                      />
+                    ) : att.kind === 'audio' && att.previewUrl ? (
+                      <div className="rounded-xl bg-black/15 px-2.5 py-2 space-y-1">
+                        <div className="flex items-center gap-1.5 text-[11px] opacity-90 truncate">
+                          <FileAudio className="h-3.5 w-3.5 shrink-0" />
+                          <span className="truncate">{att.name}</span>
+                        </div>
+                        <audio
+                          src={att.previewUrl}
+                          controls
+                          className="h-8 w-56 sm:w-64 max-w-full"
+                        />
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2 rounded-xl bg-black/12 px-3 py-2 text-xs">
+                        <AttachmentBadgeIcon kind={att.kind} />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate font-medium">{att.name}</p>
+                          <p className="text-[10px] opacity-70">{formatFileSize(att.size)}</p>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {renderedBody}
+            {!isUser && msg.sources && msg.sources.length > 0 && (
+              <div className="mt-2.5 border-t border-black/10 dark:border-white/10 pt-2 space-y-1">
+                <p className="text-[10.5px] font-semibold opacity-70">Live links & sources</p>
+                <div className="flex flex-col gap-1">
+                  {msg.sources.slice(0, 6).map((src) => {
+                    const hostLabel = getSourceHostLabel(src.url);
+                    return (
+                      <a
+                        key={src.url}
+                        href={src.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center justify-between gap-2 rounded-lg bg-black/6 dark:bg-white/8 hover:bg-black/12 dark:hover:bg-white/14 px-2.5 py-1.5 text-[11.5px] transition-colors"
+                      >
+                        <span className="truncate font-medium">
+                          {src.title || hostLabel}
+                        </span>
+                        <span className="inline-flex items-center gap-1 shrink-0 text-[10.5px] opacity-70">
+                          <span>{hostLabel}</span>
+                          <ExternalLink className="h-3 w-3" />
+                        </span>
+                      </a>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+            <div className="mt-1 flex items-center justify-end gap-2.5 text-[10px] opacity-70">
+              {!isUser && (
+                <button
+                  type="button"
+                  onClick={() => onListen(msg.id, msg.text)}
+                  disabled={isLoadingAudio}
+                  className="inline-flex items-center gap-1 hover:opacity-100 cursor-pointer"
+                  title={isSpeaking ? 'Stop voice' : 'Listen'}
+                >
+                  {isLoadingAudio ? (
+                    <>
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      Loading
+                    </>
+                  ) : isSpeaking ? (
+                    <>
+                      <Square className="h-2.5 w-2.5 fill-current" />
+                      Stop
+                    </>
+                  ) : (
+                    <>
+                      <Volume2 className="h-3 w-3" />
+                      Listen
+                    </>
+                  )}
+                </button>
+              )}
+              {!isUser && (
+                <button
+                  type="button"
+                  onClick={() => onCopy(msg)}
+                  className="inline-flex items-center gap-1 hover:opacity-100 cursor-pointer"
+                  title="Copy answer"
+                >
+                  {isCopied ? (
+                    <>
+                      <Check className="h-3 w-3" />
+                      Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" />
+                      Copy
+                    </>
+                  )}
+                </button>
+              )}
+              {msg.source === 'call' && (
+                <span
+                  title={msg.callMode === 'video' ? 'From video call' : 'From voice call'}
+                  className="inline-flex items-center"
+                >
+                  {msg.callMode === 'video' ? (
+                    <Video className="h-2.5 w-2.5" />
+                  ) : (
+                    <Phone className="h-2.5 w-2.5" />
+                  )}
+                </span>
+              )}
+              <span>{formatTimeShort(new Date(msg.createdAt))}</span>
+            </div>
+          </div>
+        </div>
+      </React.Fragment>
+    );
+  }
+);
+
+NathanMessageRow.displayName = 'NathanMessageRow';
+
 export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
   me,
   onBack,
@@ -442,8 +644,9 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
     return () => window.removeEventListener(NATHAN_HISTORY_UPDATED_EVENT, onHistoryUpdated);
   }, [me.uid]);
 
-  // Persist text + metadata only (strip binary previewUrl so localStorage stays lightweight)
+  // Persist text + metadata only after streaming finishes so typing/streaming never freezes the UI
   useEffect(() => {
+    if (loading) return;
     try {
       const serializable = messages.slice(-MAX_SAVED_NATHAN_MESSAGES).map((m) => ({
         ...m,
@@ -459,11 +662,25 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
     } catch {
       // Ignore storage quota issues
     }
-  }, [messages, storageKey]);
+  }, [messages, loading, storageKey]);
+
+  const scrollRafRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (scrollRafRef.current) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      endRef.current?.scrollIntoView({ behavior: loading ? 'auto' : 'smooth' });
+    });
+  }, [messages.length, messages[messages.length - 1]?.text.length, loading]);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: loading ? 'auto' : 'smooth' });
-  }, [messages, loading]);
+    return () => {
+      if (scrollRafRef.current) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    };
+  }, []);
 
   // Clean up mic stream and ObjectURLs on unmount
   useEffect(() => {
@@ -597,11 +814,11 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
     let accumulated = '';
 
     try {
-      const payloadMessages = nextHistory.slice(-20).map((m, idx, arr) => {
+      const payloadMessages = nextHistory.slice(-12).map((m, idx, arr) => {
         const isLatest = idx === arr.length - 1;
         return {
           role: m.role,
-          text: m.text,
+          text: isLatest ? m.text : m.text.slice(0, 1600),
           ...(isLatest && toSend.length > 0
             ? {
                 attachments: toSend.map((a) => ({
@@ -649,8 +866,10 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
         const decoder = new TextDecoder();
         let buffer = '';
 
-        const applyDelta = (chunkText: string) => {
-          accumulated += chunkText;
+        let deltaRafId: number | null = null;
+        const flushAccumulated = () => {
+          deltaRafId = null;
+          const snapshot = accumulated;
           if (!hasInsertedBubble) {
             hasInsertedBubble = true;
             setMessages((prev) => [
@@ -658,15 +877,33 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
               {
                 id: assistantId,
                 role: 'assistant',
-                text: accumulated,
+                text: snapshot,
                 createdAt: Date.now(),
               },
             ]);
           } else {
-            const snapshot = accumulated;
-            setMessages((prev) =>
-              prev.map((m) => (m.id === assistantId ? { ...m, text: snapshot } : m))
-            );
+            setMessages((prev) => {
+              const lastIdx = prev.length - 1;
+              if (lastIdx >= 0 && prev[lastIdx].id === assistantId) {
+                if (prev[lastIdx].text === snapshot) return prev;
+                const copy = prev.slice();
+                copy[lastIdx] = { ...copy[lastIdx], text: snapshot };
+                return copy;
+              }
+              return prev.map((m) => (m.id === assistantId ? { ...m, text: snapshot } : m));
+            });
+          }
+        };
+
+        const applyDelta = (chunkText: string) => {
+          accumulated += chunkText;
+          if (!hasInsertedBubble) {
+            // Render the very first token immediately for crisp perceived speed
+            flushAccumulated();
+            return;
+          }
+          if (deltaRafId === null) {
+            deltaRafId = window.requestAnimationFrame(flushAccumulated);
           }
         };
 
@@ -700,6 +937,10 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
                 (s) => s && typeof s.url === 'string' && isSafeExternalHref(s.url)
               );
               if (safeSources.length > 0) {
+                if (deltaRafId !== null) {
+                  window.cancelAnimationFrame(deltaRafId);
+                  flushAccumulated();
+                }
                 setMessages((prev) =>
                   prev.map((m) => (m.id === assistantId ? { ...m, sources: safeSources } : m))
                 );
@@ -708,6 +949,13 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
               throw new Error(event.error || 'Could not get a response from Nathan AI.');
             }
           }
+        }
+
+        if (deltaRafId !== null) {
+          window.cancelAnimationFrame(deltaRafId);
+          flushAccumulated();
+        } else if (accumulated) {
+          flushAccumulated();
         }
 
         if (!hasInsertedBubble || !accumulated.trim()) {
@@ -903,7 +1151,15 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
     }
   };
 
-  const handleCopy = async (msg: AiChatMessage) => {
+  const handleListenClick = useCallback(
+    (msgId: string, text: string) => {
+      void playSpeechForMessage(msgId, text);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [speakingMsgId]
+  );
+
+  const handleCopy = useCallback(async (msg: AiChatMessage) => {
     try {
       await navigator.clipboard.writeText(msg.text);
       setCopiedId(msg.id);
@@ -911,7 +1167,7 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
     } catch {
       // Ignore clipboard failures
     }
-  };
+  }, []);
 
   const handleClear = () => {
     setMessages([]);
@@ -1161,181 +1417,24 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
         ) : (
           <div className="mx-auto max-w-3xl space-y-3">
             {messages.map((msg, idx) => {
-              const isUser = msg.role === 'user';
               const prevMsg = idx > 0 ? messages[idx - 1] : null;
-              const isNewCallSession =
+              const isNewCallSession = Boolean(
                 msg.source === 'call' &&
-                msg.callSessionId &&
-                msg.callSessionId !== prevMsg?.callSessionId;
+                  msg.callSessionId &&
+                  msg.callSessionId !== prevMsg?.callSessionId
+              );
               return (
-                <React.Fragment key={msg.id}>
-                  {isNewCallSession && (
-                    <div className="my-3 flex items-center justify-center gap-3 text-[11px] text-[#64748b] dark:text-[#94a3b8]">
-                      <span className="h-px flex-1 bg-black/8 dark:bg-white/10" />
-                      <span className="inline-flex items-center gap-1.5 font-medium whitespace-nowrap">
-                        {msg.callMode === 'video' ? (
-                          <Video className="h-3 w-3 text-[#38bdf8]" />
-                        ) : (
-                          <Phone className="h-3 w-3 text-[#10c998]" />
-                        )}
-                        <span>{msg.callMode === 'video' ? 'Video call' : 'Voice call'}</span>
-                        {typeof msg.callDurationSec === 'number' && msg.callDurationSec > 0 && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="font-mono tabular-nums">
-                              {formatDuration(msg.callDurationSec)}
-                            </span>
-                          </>
-                        )}
-                      </span>
-                      <span className="h-px flex-1 bg-black/8 dark:bg-white/10" />
-                    </div>
-                  )}
-                  <div
-                    className={`flex items-end gap-2 animate-msg-enter ${
-                      isUser ? 'justify-end' : 'justify-start'
-                    }`}
-                  >
-                    {!isUser && <NathanAiIcon size="xs" className="mb-1" />}
-                    <div
-                      className={`group relative max-w-[85%] sm:max-w-[78%] rounded-2xl px-3.5 py-2.5 shadow-xs ${
-                        isUser ? 'nfl-bubble-out rounded-br-sm' : 'nfl-bubble-in rounded-bl-sm'
-                      }`}
-                    >
-                    {msg.attachments && msg.attachments.length > 0 && (
-                      <div className="mb-2 space-y-2">
-                        {msg.attachments.map((att) => (
-                          <div key={att.id}>
-                            {att.kind === 'image' && att.previewUrl ? (
-                              <img
-                                src={att.previewUrl}
-                                alt={att.name}
-                                className="max-h-60 rounded-xl object-cover border border-white/15"
-                              />
-                            ) : att.kind === 'video' && att.previewUrl ? (
-                              <video
-                                src={att.previewUrl}
-                                controls
-                                className="max-h-64 w-full rounded-xl bg-black"
-                              />
-                            ) : att.kind === 'audio' && att.previewUrl ? (
-                              <div className="rounded-xl bg-black/15 px-2.5 py-2 space-y-1">
-                                <div className="flex items-center gap-1.5 text-[11px] opacity-90 truncate">
-                                  <FileAudio className="h-3.5 w-3.5 shrink-0" />
-                                  <span className="truncate">{att.name}</span>
-                                </div>
-                                <audio
-                                  src={att.previewUrl}
-                                  controls
-                                  className="h-8 w-56 sm:w-64 max-w-full"
-                                />
-                              </div>
-                            ) : (
-                              <div className="flex items-center gap-2 rounded-xl bg-black/12 px-3 py-2 text-xs">
-                                <AttachmentBadgeIcon kind={att.kind} />
-                                <div className="min-w-0 flex-1">
-                                  <p className="truncate font-medium">{att.name}</p>
-                                  <p className="text-[10px] opacity-70">{formatFileSize(att.size)}</p>
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {msg.text && renderFormattedText(msg.text, onMessageFounder)}
-                    {!isUser && msg.sources && msg.sources.length > 0 && (
-                      <div className="mt-2.5 border-t border-black/10 dark:border-white/10 pt-2 space-y-1">
-                        <p className="text-[10.5px] font-semibold opacity-70">Live links & sources</p>
-                        <div className="flex flex-col gap-1">
-                          {msg.sources.slice(0, 6).map((src) => {
-                            const hostLabel = getSourceHostLabel(src.url);
-                            return (
-                              <a
-                                key={src.url}
-                                href={src.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="flex items-center justify-between gap-2 rounded-lg bg-black/6 dark:bg-white/8 hover:bg-black/12 dark:hover:bg-white/14 px-2.5 py-1.5 text-[11.5px] transition-colors"
-                              >
-                                <span className="truncate font-medium">
-                                  {src.title || hostLabel}
-                                </span>
-                                <span className="inline-flex items-center gap-1 shrink-0 text-[10.5px] opacity-70">
-                                  <span>{hostLabel}</span>
-                                  <ExternalLink className="h-3 w-3" />
-                                </span>
-                              </a>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                    <div className="mt-1 flex items-center justify-end gap-2.5 text-[10px] opacity-70">
-                      {!isUser && (
-                        <button
-                          type="button"
-                          onClick={() => void playSpeechForMessage(msg.id, msg.text)}
-                          disabled={loadingAudioMsgId === msg.id}
-                          className="inline-flex items-center gap-1 hover:opacity-100 cursor-pointer"
-                          title={speakingMsgId === msg.id ? 'Stop voice' : 'Listen'}
-                        >
-                          {loadingAudioMsgId === msg.id ? (
-                            <>
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                              Loading
-                            </>
-                          ) : speakingMsgId === msg.id ? (
-                            <>
-                              <Square className="h-2.5 w-2.5 fill-current" />
-                              Stop
-                            </>
-                          ) : (
-                            <>
-                              <Volume2 className="h-3 w-3" />
-                              Listen
-                            </>
-                          )}
-                        </button>
-                      )}
-                      {!isUser && (
-                        <button
-                          type="button"
-                          onClick={() => handleCopy(msg)}
-                          className="inline-flex items-center gap-1 hover:opacity-100 cursor-pointer"
-                          title="Copy answer"
-                        >
-                          {copiedId === msg.id ? (
-                            <>
-                              <Check className="h-3 w-3" />
-                              Copied
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-3 w-3" />
-                              Copy
-                            </>
-                          )}
-                        </button>
-                      )}
-                      {msg.source === 'call' && (
-                        <span
-                          title={msg.callMode === 'video' ? 'From video call' : 'From voice call'}
-                          className="inline-flex items-center"
-                        >
-                          {msg.callMode === 'video' ? (
-                            <Video className="h-2.5 w-2.5" />
-                          ) : (
-                            <Phone className="h-2.5 w-2.5" />
-                          )}
-                        </span>
-                      )}
-                      <span>{formatTimeShort(new Date(msg.createdAt))}</span>
-                    </div>
-                  </div>
-                </div>
-                </React.Fragment>
+                <NathanMessageRow
+                  key={msg.id}
+                  msg={msg}
+                  isNewCallSession={isNewCallSession}
+                  isSpeaking={speakingMsgId === msg.id}
+                  isLoadingAudio={loadingAudioMsgId === msg.id}
+                  isCopied={copiedId === msg.id}
+                  onMessageFounder={onMessageFounder}
+                  onListen={handleListenClick}
+                  onCopy={handleCopy}
+                />
               );
             })}
 

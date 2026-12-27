@@ -269,7 +269,7 @@ export const NathanAiCallModal: React.FC<NathanAiCallModalProps> = ({
   }, [selfCamOn, callMode]);
 
   useEffect(() => {
-    transcriptsEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    transcriptsEndRef.current?.scrollIntoView({ behavior: 'auto' });
   }, [transcripts]);
 
   useEffect(() => {

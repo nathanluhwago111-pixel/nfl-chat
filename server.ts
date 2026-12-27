@@ -805,23 +805,93 @@ function extractUrlCitationsFromSteps(steps: unknown): GroundedSource[] {
 const CHAT_MODELS = ['gemini-3.5-flash-lite', 'gemini-helium'] as const;
 type ChatModelId = (typeof CHAT_MODELS)[number];
 const chatModelCooldownUntil = new Map<ChatModelId, number>();
+let searchCooldownUntil = 0;
 
-function shouldUseGoogleSearch(text: string): boolean {
+interface CachedLinksEntry {
+  sources: GroundedSource[];
+  expiresAt: number;
+}
+const GOOGLE_LINKS_CACHE_MAX = 60;
+const GOOGLE_LINKS_TTL_MS = 20 * 60 * 1000;
+const googleLinksCache = new Map<string, CachedLinksEntry>();
+
+function isSimpleOrInternalPrompt(text: string): boolean {
   const clean = text.trim().toLowerCase();
-  if (clean.length < 12) return false;
-  // Pure greetings or brief acknowledgements never need web search quota
+  if (clean.length < 10) return true;
   if (/^(hi|hey|hello|halo|haloo|mambo|habari|poa|sawa|asante|thanks|thank you|ok|okay|bye|kwaheri|good morning|good evening|good night)[!.?\s]*$/i.test(clean)) {
-    return false;
+    return true;
   }
-  // Questions strictly about NFL Chatter's own features are already answered in system_instruction
   if (/\b(nfl chatter|nfl chat|view once|shadow wolf|discover people|saved messages|nathan ai)\b/i.test(clean) && !/\b(youtube|website|link|article)\b/i.test(clean)) {
-    return false;
+    return true;
   }
-  // Creative stories/jokes don't need live Google Search grounding unless asking for links
   if (/\b(story|hadithi|joke|utani|poem|shairi|riddle|kitendawili|roast)\b/i.test(clean) && !/\b(link|youtube|website|source|video|learn|tutorial)\b/i.test(clean)) {
-    return false;
+    return true;
   }
-  return true;
+  return false;
+}
+
+// Inline Google Search runs directly on the main reply only when the answer text itself requires live current web facts
+function shouldUseGoogleSearch(text: string): boolean {
+  if (isSimpleOrInternalPrompt(text)) return false;
+  const clean = text.trim().toLowerCase();
+  return /\b(habari|news|latest|today|leo|now|sasa|current|recent|2025|2026|2027|price|cost|bei|weather|hali ya hewa|score|scores|matokeo|match|standings|who won|nani alishinda|update|release)\b/i.test(clean);
+}
+
+// Parallel Google Search link lookup runs concurrently with fast streaming so real Google links arrive without slowing first-token speed
+function shouldFetchBackgroundGoogleLinks(text: string): boolean {
+  return !isSimpleOrInternalPrompt(text);
+}
+
+function getCachedGoogleLinks(query: string): GroundedSource[] | null {
+  const key = query.trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 180);
+  const entry = googleLinksCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt < Date.now()) {
+    googleLinksCache.delete(key);
+    return null;
+  }
+  // Refresh LRU order
+  googleLinksCache.delete(key);
+  googleLinksCache.set(key, entry);
+  return entry.sources;
+}
+
+function setCachedGoogleLinks(query: string, sources: GroundedSource[]): void {
+  if (sources.length === 0) return;
+  const key = query.trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 180);
+  if (googleLinksCache.size >= GOOGLE_LINKS_CACHE_MAX) {
+    const oldestKey = googleLinksCache.keys().next().value;
+    if (oldestKey) googleLinksCache.delete(oldestKey);
+  }
+  googleLinksCache.set(key, { sources, expiresAt: Date.now() + GOOGLE_LINKS_TTL_MS });
+}
+
+async function fetchBackgroundGoogleLinks(query: string): Promise<GroundedSource[]> {
+  const cached = getCachedGoogleLinks(query);
+  if (cached) return cached;
+  if (Date.now() < searchCooldownUntil) return [];
+
+  const compactQuery = query.trim().slice(0, 260);
+  try {
+    const result = await ai.interactions.create({
+      model: 'gemini-3.5-flash-lite',
+      input: `Find 3 to 5 real, helpful websites or YouTube tutorial/explainer videos for this question and list them briefly with titles.\nQuestion: ${compactQuery}`,
+      tools: [{ type: 'google_search' as const }],
+      store: false,
+    });
+    const sources = extractUrlCitationsFromSteps(result.steps).slice(0, 6);
+    if (sources.length > 0) {
+      setCachedGoogleLinks(query, sources);
+    }
+    return sources;
+  } catch (err: unknown) {
+    if (isRateLimitError(err)) {
+      const waitSec = parseRetryAfterSeconds(err);
+      searchCooldownUntil = Date.now() + waitSec * 1000;
+      console.warn(`Background Google Search links rate-limited; cooling down search for ${waitSec}s.`);
+    }
+    return [];
+  }
 }
 
 const app = express();
@@ -1057,12 +1127,16 @@ app.post('/api/nathan-ai', async (req: Request, res: Response) => {
       return;
     }
 
+    const recentRaw = rawMessages.slice(-12);
     const sanitized: IncomingChatMessage[] = [];
-    for (const m of rawMessages.slice(-20)) {
+    for (let i = 0; i < recentRaw.length; i++) {
+      const m = recentRaw[i];
       if (!m || typeof m !== 'object') continue;
       const candidate = m as Partial<IncomingChatMessage>;
       if (candidate.role !== 'user' && candidate.role !== 'assistant') continue;
-      const text = typeof candidate.text === 'string' ? candidate.text.trim().slice(0, 4000) : '';
+      const isLatest = i === recentRaw.length - 1;
+      const maxLen = isLatest ? 4000 : 1600;
+      const text = typeof candidate.text === 'string' ? candidate.text.trim().slice(0, maxLen) : '';
       let attachments: IncomingAttachment[] = [];
       if (candidate.role === 'user' && candidate.attachments) {
         try {
@@ -1133,6 +1207,10 @@ app.post('/api/nathan-ai', async (req: Request, res: Response) => {
               });
 
         const wantSearch = shouldUseGoogleSearch(latestMsg.text);
+        const bgLinksPromise: Promise<GroundedSource[]> | null =
+          !wantSearch && shouldFetchBackgroundGoogleLinks(latestMsg.text)
+            ? fetchBackgroundGoogleLinks(latestMsg.text)
+            : null;
         const nowTs = Date.now();
         let stream: AsyncIterable<{
           event_type?: string;
@@ -1157,6 +1235,9 @@ app.post('/api/nathan-ai', async (req: Request, res: Response) => {
                 model: modelId,
                 input: interactionInput as Parameters<typeof ai.interactions.create>[0]['input'],
                 system_instruction: NATHAN_AI_SYSTEM_INSTRUCTION,
+                ...(modelId === 'gemini-helium'
+                  ? { generation_config: { thinking_level: 'minimal' as const } }
+                  : {}),
                 ...(useSearch ? { tools: [{ type: 'google_search' as const }] } : {}),
                 stream: true,
                 store: false,
@@ -1221,6 +1302,17 @@ app.post('/api/nathan-ai', async (req: Request, res: Response) => {
               error: 'Nathan AI returned an empty response. Please try asking again.',
             });
           } else {
+            if (collectedSources.size === 0 && bgLinksPromise) {
+              const bgSources = await Promise.race<GroundedSource[]>([
+                bgLinksPromise,
+                new Promise<GroundedSource[]>((resolve) =>
+                  setTimeout(() => resolve([]), 2500)
+                ),
+              ]);
+              for (const src of bgSources) {
+                if (!collectedSources.has(src.url)) collectedSources.set(src.url, src);
+              }
+            }
             if (collectedSources.size > 0) {
               sendEvent({
                 type: 'sources',
@@ -1302,6 +1394,9 @@ app.post('/api/nathan-ai', async (req: Request, res: Response) => {
             model: modelId,
             input: interactionInput as Parameters<typeof ai.interactions.create>[0]['input'],
             system_instruction: NATHAN_AI_SYSTEM_INSTRUCTION,
+            ...(modelId === 'gemini-helium'
+              ? { generation_config: { thinking_level: 'minimal' as const } }
+              : {}),
             ...(useSearch ? { tools: [{ type: 'google_search' as const }] } : {}),
             store: false,
           });

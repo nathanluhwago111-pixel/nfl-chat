@@ -36,6 +36,16 @@ interface AnimState {
   gestureBlend: Record<AvatarGesture, number>;
 }
 
+const GESTURE_KEYS: readonly AvatarGesture[] = [
+  'idle',
+  'wave',
+  'explain',
+  'laugh',
+  'think',
+  'nod',
+  'surprised',
+];
+
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
@@ -881,12 +891,16 @@ export const NathanAiAvatarCanvas: React.FC<NathanAiAvatarCanvasProps> = ({
 
     let rafId = 0;
     let lastTs = performance.now();
+    let cssW = 1;
+    let cssH = 1;
 
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const targetW = Math.max(1, Math.floor(rect.width * dpr));
-      const targetH = Math.max(1, Math.floor(rect.height * dpr));
+      cssW = Math.max(1, rect.width);
+      cssH = Math.max(1, rect.height);
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const targetW = Math.max(1, Math.floor(cssW * dpr));
+      const targetH = Math.max(1, Math.floor(cssH * dpr));
       if (canvas.width !== targetW || canvas.height !== targetH) {
         canvas.width = targetW;
         canvas.height = targetH;
@@ -899,6 +913,11 @@ export const NathanAiAvatarCanvas: React.FC<NathanAiAvatarCanvasProps> = ({
     ro?.observe(canvas);
 
     const frame = (ts: number) => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        lastTs = ts;
+        rafId = window.requestAnimationFrame(frame);
+        return;
+      }
       const dt = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
       lastTs = ts;
       const p = propsRef.current;
@@ -1012,15 +1031,14 @@ export const NathanAiAvatarCanvas: React.FC<NathanAiAvatarCanvasProps> = ({
               ? 'nod'
               : 'idle';
 
-      const keys = Object.keys(state.gestureBlend) as AvatarGesture[];
-      for (const k of keys) {
+      for (let i = 0; i < GESTURE_KEYS.length; i++) {
+        const k = GESTURE_KEYS[i];
         const target = k === activeGesture ? 1 : 0;
         state.gestureBlend[k] = lerp(state.gestureBlend[k], target, 0.1);
       }
 
-      const rect = canvas.getBoundingClientRect();
-      const w = Math.max(1, rect.width);
-      const h = Math.max(1, rect.height);
+      const w = cssW;
+      const h = cssH;
       ctx.clearRect(0, 0, w, h);
 
       if (p.config.mode === 'photo' && photoImgRef.current) {
