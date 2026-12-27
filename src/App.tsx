@@ -1706,13 +1706,13 @@ function NflApp() {
               }
             }}
             selectedVoice={privateInfo.nathanAiVoice}
-            autoSpeak={privateInfo.nathanAiAutoSpeak !== false}
+            autoSpeak={privateInfo.nathanAiAutoSpeak === true}
             onChangeVoice={(voice) => {
               setPrivateInfo((prev) => (prev ? { ...prev, nathanAiVoice: voice } : prev));
               void updateUserPrivatePrefs(me.uid, { nathanAiVoice: voice }).catch(() => {});
             }}
             onToggleAutoSpeak={() => {
-              const next = privateInfo.nathanAiAutoSpeak === false;
+              const next = privateInfo.nathanAiAutoSpeak !== true;
               setPrivateInfo((prev) => (prev ? { ...prev, nathanAiAutoSpeak: next } : prev));
               void updateUserPrivatePrefs(me.uid, { nathanAiAutoSpeak: next }).catch(() => {});
             }}

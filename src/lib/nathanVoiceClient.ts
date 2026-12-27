@@ -12,6 +12,7 @@ async function getIdTokenOrThrow(): Promise<string> {
 const MAX_CLIENT_AUDIO_CACHE = 60;
 const audioBlobCache = new Map<string, Blob>();
 const inFlightAudioRequests = new Map<string, Promise<Blob>>();
+let clientTtsCooldownUntil = 0;
 
 function cacheAudioBlob(key: string, blob: Blob) {
   if (audioBlobCache.has(key)) {
@@ -38,6 +39,12 @@ export async function synthesizeNathanSpeech(
     return cached;
   }
 
+  const remainingMs = clientTtsCooldownUntil - Date.now();
+  if (remainingMs > 500) {
+    const waitSec = Math.ceil(remainingMs / 1000);
+    throw new Error(`Voice limit reached for a moment. Please try again in ${waitSec}s.`);
+  }
+
   const existing = inFlightAudioRequests.get(cacheKey);
   if (existing) {
     return existing;
@@ -62,16 +69,16 @@ export async function synthesizeNathanSpeech(
         const waitSec =
           typeof data.retryAfterSeconds === 'number' && data.retryAfterSeconds > 0
             ? Math.ceil(data.retryAfterSeconds)
-            : Number(res.headers.get('Retry-After')) || 0;
+            : Number(res.headers.get('Retry-After')) || 30;
+        clientTtsCooldownUntil = Date.now() + Math.min(waitSec, 120) * 1000;
         const message =
           data.error ||
-          (waitSec > 0
-            ? `Voice limit reached for a moment. Please try again in ${waitSec}s.`
-            : 'Voice limit reached for a moment. Please try again shortly.');
+          `Voice limit reached for a moment. Please try again in ${waitSec}s.`;
         throw new Error(message);
       }
       throw new Error(data.error || 'Could not generate speech right now.');
     }
+    clientTtsCooldownUntil = 0;
     const blob = await res.blob();
     cacheAudioBlob(cacheKey, blob);
     return blob;

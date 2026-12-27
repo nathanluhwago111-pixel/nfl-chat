@@ -140,7 +140,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
   // Nathan AI voice selection & preview state
   const selectedNathanVoice = normalizeNathanVoiceId(privateInfo.nathanAiVoice);
-  const autoSpeakNathan = privateInfo.nathanAiAutoSpeak !== false;
+  const autoSpeakNathan = privateInfo.nathanAiAutoSpeak === true;
   const [previewingVoiceId, setPreviewingVoiceId] = useState<NathanVoiceId | null>(null);
   const [loadingVoicePreviewId, setLoadingVoicePreviewId] = useState<NathanVoiceId | null>(null);
   const [voiceError, setVoiceError] = useState('');

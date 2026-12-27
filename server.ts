@@ -802,6 +802,28 @@ function extractUrlCitationsFromSteps(steps: unknown): GroundedSource[] {
   return Array.from(byUrl.values()).slice(0, 8);
 }
 
+const CHAT_MODELS = ['gemini-3.5-flash-lite', 'gemini-helium'] as const;
+type ChatModelId = (typeof CHAT_MODELS)[number];
+const chatModelCooldownUntil = new Map<ChatModelId, number>();
+
+function shouldUseGoogleSearch(text: string): boolean {
+  const clean = text.trim().toLowerCase();
+  if (clean.length < 12) return false;
+  // Pure greetings or brief acknowledgements never need web search quota
+  if (/^(hi|hey|hello|halo|haloo|mambo|habari|poa|sawa|asante|thanks|thank you|ok|okay|bye|kwaheri|good morning|good evening|good night)[!.?\s]*$/i.test(clean)) {
+    return false;
+  }
+  // Questions strictly about NFL Chatter's own features are already answered in system_instruction
+  if (/\b(nfl chatter|nfl chat|view once|shadow wolf|discover people|saved messages|nathan ai)\b/i.test(clean) && !/\b(youtube|website|link|article)\b/i.test(clean)) {
+    return false;
+  }
+  // Creative stories/jokes don't need live Google Search grounding unless asking for links
+  if (/\b(story|hadithi|joke|utani|poem|shairi|riddle|kitendawili|roast)\b/i.test(clean) && !/\b(link|youtube|website|source|video|learn|tutorial)\b/i.test(clean)) {
+    return false;
+  }
+  return true;
+}
+
 const app = express();
 app.use('/api/nathan-ai', express.json({ limit: '36mb' }));
 app.use(express.json({ limit: '1mb' }));
@@ -1110,33 +1132,76 @@ app.post('/api/nathan-ai', async (req: Request, res: Response) => {
                   : { type: 'model_output' as const, content: [{ type: 'text' as const, text: combined }] };
               });
 
-        const createStream = (useSearch: boolean) =>
-          ai.interactions.create({
-            model: 'gemini-3.5-flash-lite',
-            input: interactionInput as Parameters<typeof ai.interactions.create>[0]['input'],
-            system_instruction: NATHAN_AI_SYSTEM_INSTRUCTION,
-            ...(useSearch ? { tools: [{ type: 'google_search' as const }] } : {}),
-            stream: true,
-            store: false,
-          });
+        const wantSearch = shouldUseGoogleSearch(latestMsg.text);
+        const nowTs = Date.now();
+        let stream: AsyncIterable<{
+          event_type?: string;
+          delta?: { type?: string; text?: string };
+          interaction?: { steps?: unknown };
+        }> | null = null;
+        let lastStreamErr: unknown = null;
+        let shortestWaitSec: number | null = null;
 
-        let stream;
-        try {
-          stream = await createStream(true);
-        } catch (toolErr: unknown) {
-          const st = (toolErr as { status?: number })?.status;
-          if (st === 400) {
-            stream = await createStream(false);
-          } else {
-            throw toolErr;
+        for (const modelId of CHAT_MODELS) {
+          const cooldownUntil = chatModelCooldownUntil.get(modelId) || 0;
+          if (cooldownUntil > nowTs) {
+            const waitSec = Math.ceil((cooldownUntil - nowTs) / 1000);
+            shortestWaitSec = shortestWaitSec === null ? waitSec : Math.min(shortestWaitSec, waitSec);
+            continue;
           }
+
+          const trySearchModes = wantSearch ? [true, false] : [false];
+          for (const useSearch of trySearchModes) {
+            try {
+              stream = (await ai.interactions.create({
+                model: modelId,
+                input: interactionInput as Parameters<typeof ai.interactions.create>[0]['input'],
+                system_instruction: NATHAN_AI_SYSTEM_INSTRUCTION,
+                ...(useSearch ? { tools: [{ type: 'google_search' as const }] } : {}),
+                stream: true,
+                store: false,
+              })) as AsyncIterable<{
+                event_type?: string;
+                delta?: { type?: string; text?: string };
+                interaction?: { steps?: unknown };
+              }>;
+              chatModelCooldownUntil.delete(modelId);
+              break;
+            } catch (attemptErr: unknown) {
+              lastStreamErr = attemptErr;
+              if (isRateLimitError(attemptErr)) {
+                if (useSearch) {
+                  // Retry immediately without search grounding before cooling down the model
+                  continue;
+                }
+                const waitSec = parseRetryAfterSeconds(attemptErr);
+                chatModelCooldownUntil.set(modelId, Date.now() + waitSec * 1000);
+                shortestWaitSec = shortestWaitSec === null ? waitSec : Math.min(shortestWaitSec, waitSec);
+                console.warn(`Nathan AI stream (${modelId}) rate-limited; cooling down for ${waitSec}s.`);
+                break;
+              }
+              const st = (attemptErr as { status?: number })?.status;
+              if (useSearch && st === 400) {
+                continue;
+              }
+              throw attemptErr;
+            }
+          }
+          if (stream) break;
+        }
+
+        if (!stream) {
+          if (shortestWaitSec !== null) {
+            throw new TtsRateLimitedError(Math.max(5, shortestWaitSec));
+          }
+          throw lastStreamErr || new Error('Unable to reach Nathan AI right now.');
         }
 
         let hasOutput = false;
         const collectedSources = new Map<string, GroundedSource>();
         for await (const event of stream) {
           if (closed) break;
-          if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+          if (event.event_type === 'step.delta' && event.delta?.type === 'text' && event.delta?.text) {
             hasOutput = true;
             sendEvent({ type: 'delta', text: event.delta.text });
           } else if (
@@ -1175,15 +1240,17 @@ app.post('/api/nathan-ai', async (req: Request, res: Response) => {
           const rawMsg =
             streamErr instanceof Error ? streamErr.message : 'Unable to reach Nathan AI right now.';
           let message = rawMsg || 'Something went wrong while contacting Nathan AI.';
-          if (
+          if (streamErr instanceof TtsRateLimitedError) {
+            message = `Nathan AI is briefly busy. Please try again in ${streamErr.retryAfterSeconds}s.`;
+          } else if (
             status === 403 ||
             rawMsg.includes('API_KEY_INVALID') ||
             rawMsg.includes('PERMISSION_DENIED')
           ) {
             message = 'The Gemini API key appears invalid or lacks permission. Check Settings > Secrets.';
           } else if (status === 429 || rawMsg.includes('RESOURCE_EXHAUSTED')) {
-            message =
-              'Nathan AI is busy right now (rate limit reached). Please wait a moment and try again.';
+            const waitSec = parseRetryAfterSeconds(streamErr);
+            message = `Nathan AI is briefly busy. Please try again in ${waitSec}s.`;
           } else {
             console.error('Nathan AI stream error:', streamErr);
           }
@@ -1214,27 +1281,60 @@ app.post('/api/nathan-ai', async (req: Request, res: Response) => {
               : { type: 'model_output' as const, content: [{ type: 'text' as const, text: combined }] };
           });
 
-    let interaction;
-    try {
-      interaction = await ai.interactions.create({
-        model: 'gemini-3.5-flash-lite',
-        input: interactionInput as Parameters<typeof ai.interactions.create>[0]['input'],
-        system_instruction: NATHAN_AI_SYSTEM_INSTRUCTION,
-        tools: [{ type: 'google_search' }],
-        store: false,
-      });
-    } catch (toolErr: unknown) {
-      const st = (toolErr as { status?: number })?.status;
-      if (st === 400) {
-        interaction = await ai.interactions.create({
-          model: 'gemini-3.5-flash-lite',
-          input: interactionInput as Parameters<typeof ai.interactions.create>[0]['input'],
-          system_instruction: NATHAN_AI_SYSTEM_INSTRUCTION,
-          store: false,
-        });
-      } else {
-        throw toolErr;
+    const wantSearch = shouldUseGoogleSearch(latestMsg.text);
+    const nowTs = Date.now();
+    let interaction: Awaited<ReturnType<typeof ai.interactions.create>> | null = null;
+    let lastChatErr: unknown = null;
+    let shortestWaitSec: number | null = null;
+
+    for (const modelId of CHAT_MODELS) {
+      const cooldownUntil = chatModelCooldownUntil.get(modelId) || 0;
+      if (cooldownUntil > nowTs) {
+        const waitSec = Math.ceil((cooldownUntil - nowTs) / 1000);
+        shortestWaitSec = shortestWaitSec === null ? waitSec : Math.min(shortestWaitSec, waitSec);
+        continue;
       }
+
+      const trySearchModes = wantSearch ? [true, false] : [false];
+      for (const useSearch of trySearchModes) {
+        try {
+          interaction = await ai.interactions.create({
+            model: modelId,
+            input: interactionInput as Parameters<typeof ai.interactions.create>[0]['input'],
+            system_instruction: NATHAN_AI_SYSTEM_INSTRUCTION,
+            ...(useSearch ? { tools: [{ type: 'google_search' as const }] } : {}),
+            store: false,
+          });
+          chatModelCooldownUntil.delete(modelId);
+          break;
+        } catch (attemptErr: unknown) {
+          lastChatErr = attemptErr;
+          if (isRateLimitError(attemptErr)) {
+            if (useSearch) continue;
+            const waitSec = parseRetryAfterSeconds(attemptErr);
+            chatModelCooldownUntil.set(modelId, Date.now() + waitSec * 1000);
+            shortestWaitSec = shortestWaitSec === null ? waitSec : Math.min(shortestWaitSec, waitSec);
+            console.warn(`Nathan AI (${modelId}) rate-limited; cooling down for ${waitSec}s.`);
+            break;
+          }
+          const st = (attemptErr as { status?: number })?.status;
+          if (useSearch && st === 400) continue;
+          throw attemptErr;
+        }
+      }
+      if (interaction) break;
+    }
+
+    if (!interaction) {
+      if (shortestWaitSec !== null) {
+        res.setHeader('Retry-After', String(shortestWaitSec));
+        res.status(429).json({
+          error: `Nathan AI is briefly busy. Please try again in ${shortestWaitSec}s.`,
+          retryAfterSeconds: shortestWaitSec,
+        });
+        return;
+      }
+      throw lastChatErr || new Error('Unable to reach Nathan AI right now.');
     }
 
     const reply = (interaction.output_text ?? '').trim();
@@ -1258,8 +1358,11 @@ app.post('/api/nathan-ai', async (req: Request, res: Response) => {
       return;
     }
     if (status === 429 || rawMsg.includes('RESOURCE_EXHAUSTED')) {
+      const waitSec = parseRetryAfterSeconds(err);
+      res.setHeader('Retry-After', String(waitSec));
       res.status(429).json({
-        error: 'Nathan AI is busy right now (rate limit reached). Please wait a moment and try again.',
+        error: `Nathan AI is briefly busy. Please try again in ${waitSec}s.`,
+        retryAfterSeconds: waitSec,
       });
       return;
     }

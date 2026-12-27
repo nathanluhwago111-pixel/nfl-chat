@@ -348,7 +348,7 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
   onStartVideoCall,
   onMessageFounder,
   selectedVoice = DEFAULT_NATHAN_VOICE,
-  autoSpeak = true,
+  autoSpeak = false,
   onChangeVoice,
   onToggleAutoSpeak,
 }) => {
@@ -716,7 +716,7 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
         const finalReply = accumulated.trim();
         onReplyComplete?.(finalReply);
         if (autoSpeakRef.current) {
-          void playSpeechForMessage(assistantId, finalReply);
+          void playSpeechForMessage(assistantId, finalReply, undefined, true);
         }
       } else {
         const data = await res.json().catch(() => ({}));
@@ -741,7 +741,7 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
         ]);
         onReplyComplete?.(replyText);
         if (autoSpeakRef.current) {
-          void playSpeechForMessage(assistantId, replyText);
+          void playSpeechForMessage(assistantId, replyText, undefined, true);
         }
       }
     } catch (err) {
@@ -868,7 +868,8 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
   const playSpeechForMessage = async (
     msgId: string,
     text: string,
-    voiceOverride?: NathanVoiceId
+    voiceOverride?: NathanVoiceId,
+    isAuto = false
   ) => {
     if (speakingMsgId === msgId) {
       stopSpeechPlayback();
@@ -893,7 +894,10 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
       };
       await audio.play();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not play voice reply.');
+      const msg = err instanceof Error ? err.message : 'Could not play voice reply.';
+      if (!isAuto || !/limit|try again in/i.test(msg)) {
+        setError(msg);
+      }
     } finally {
       setLoadingAudioMsgId((cur) => (cur === msgId ? null : cur));
     }
