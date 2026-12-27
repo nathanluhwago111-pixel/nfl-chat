@@ -12,12 +12,24 @@ import {
   Loader2,
   Mic,
   Paperclip,
+  Phone,
   SendHorizontal,
   Smartphone,
   Sparkles,
+  Square,
   Trash2,
+  Video,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
+import { synthesizeNathanSpeech } from '../lib/nathanVoiceClient';
+import {
+  DEFAULT_NATHAN_VOICE,
+  NATHAN_VOICES,
+  normalizeNathanVoiceId,
+  type NathanVoiceId,
+} from '../lib/nathanVoices';
 import { formatFileSize, formatTimeShort } from '../lib/media';
 import type { UserProfile } from '../lib/types';
 import { NathanAiIcon } from './NathanAiIcon';
@@ -49,6 +61,12 @@ interface NathanAiPanelProps {
   me: UserProfile;
   onBack: () => void;
   onReplyComplete?: (replyText: string) => void;
+  onStartVoiceCall?: () => void;
+  onStartVideoCall?: () => void;
+  selectedVoice?: NathanVoiceId;
+  autoSpeak?: boolean;
+  onChangeVoice?: (voice: NathanVoiceId) => void;
+  onToggleAutoSpeak?: () => void;
 }
 
 const MAX_ATTACHMENTS = 4;
@@ -242,6 +260,12 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
   me,
   onBack,
   onReplyComplete,
+  onStartVoiceCall,
+  onStartVideoCall,
+  selectedVoice = DEFAULT_NATHAN_VOICE,
+  autoSpeak = true,
+  onChangeVoice,
+  onToggleAutoSpeak,
 }) => {
   const storageKey = `nfl_nathan_ai_${me.uid}`;
   const [messages, setMessages] = useState<AiChatMessage[]>(() => {
@@ -261,6 +285,20 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [voiceMenuOpen, setVoiceMenuOpen] = useState(false);
+  const [localAutoSpeak, setLocalAutoSpeak] = useState<boolean>(autoSpeak);
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const [loadingAudioMsgId, setLoadingAudioMsgId] = useState<string | null>(null);
+
+  const activeVoiceId = normalizeNathanVoiceId(selectedVoice);
+  const effectiveAutoSpeak = onToggleAutoSpeak ? autoSpeak : localAutoSpeak;
+  const autoSpeakRef = useRef(effectiveAutoSpeak);
+  autoSpeakRef.current = effectiveAutoSpeak;
+  const activeVoiceRef = useRef(activeVoiceId);
+  activeVoiceRef.current = activeVoiceId;
+  const speechAudioRef = useRef<HTMLAudioElement | null>(null);
+  const speechUrlRef = useRef<string | null>(null);
+  const voiceMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Voice recording state
   const [recording, setRecording] = useState(false);
@@ -276,6 +314,34 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
   const endRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setLocalAutoSpeak(autoSpeak);
+  }, [autoSpeak]);
+
+  useEffect(() => {
+    if (!voiceMenuOpen) return;
+    const onDocClick = (ev: MouseEvent) => {
+      if (voiceMenuRef.current && !voiceMenuRef.current.contains(ev.target as Node)) {
+        setVoiceMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [voiceMenuOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (speechAudioRef.current) {
+        speechAudioRef.current.pause();
+        speechAudioRef.current = null;
+      }
+      if (speechUrlRef.current) {
+        URL.revokeObjectURL(speechUrlRef.current);
+        speechUrlRef.current = null;
+      }
+    };
+  }, []);
 
   // Persist text + metadata only (strip binary previewUrl so localStorage stays lightweight)
   useEffect(() => {
@@ -534,7 +600,11 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
         if (!hasInsertedBubble || !accumulated.trim()) {
           throw new Error('Nathan AI returned an empty response. Please try asking again.');
         }
-        onReplyComplete?.(accumulated.trim());
+        const finalReply = accumulated.trim();
+        onReplyComplete?.(finalReply);
+        if (autoSpeakRef.current) {
+          void playSpeechForMessage(assistantId, finalReply);
+        }
       } else {
         const data = await res.json().catch(() => ({}));
         if (!data?.reply) {
@@ -551,6 +621,9 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
           },
         ]);
         onReplyComplete?.(replyText);
+        if (autoSpeakRef.current) {
+          void playSpeechForMessage(assistantId, replyText);
+        }
       }
     } catch (err) {
       if (hasInsertedBubble && !accumulated.trim()) {
@@ -661,6 +734,52 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
     }
   };
 
+  const stopSpeechPlayback = () => {
+    if (speechAudioRef.current) {
+      speechAudioRef.current.pause();
+      speechAudioRef.current = null;
+    }
+    if (speechUrlRef.current) {
+      URL.revokeObjectURL(speechUrlRef.current);
+      speechUrlRef.current = null;
+    }
+    setSpeakingMsgId(null);
+  };
+
+  const playSpeechForMessage = async (
+    msgId: string,
+    text: string,
+    voiceOverride?: NathanVoiceId
+  ) => {
+    if (speakingMsgId === msgId) {
+      stopSpeechPlayback();
+      return;
+    }
+    stopSpeechPlayback();
+    setLoadingAudioMsgId(msgId);
+    try {
+      const targetVoice = voiceOverride ?? activeVoiceRef.current;
+      const blob = await synthesizeNathanSpeech(text, targetVoice);
+      const url = URL.createObjectURL(blob);
+      speechUrlRef.current = url;
+      const audio = new Audio(url);
+      speechAudioRef.current = audio;
+      setSpeakingMsgId(msgId);
+      audio.onended = () => {
+        setSpeakingMsgId((cur) => (cur === msgId ? null : cur));
+        if (speechUrlRef.current === url) {
+          URL.revokeObjectURL(url);
+          speechUrlRef.current = null;
+        }
+      };
+      await audio.play();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not play voice reply.');
+    } finally {
+      setLoadingAudioMsgId((cur) => (cur === msgId ? null : cur));
+    }
+  };
+
   const handleCopy = async (msg: AiChatMessage) => {
     try {
       await navigator.clipboard.writeText(msg.text);
@@ -718,18 +837,152 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
           </div>
         </div>
 
-        {messages.length > 0 && (
-          <button
-            type="button"
-            onClick={handleClear}
-            title="Clear conversation"
-            aria-label="Clear conversation"
-            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[#64748b] dark:text-[#94a3b8] hover:bg-red-500/10 hover:text-red-500 transition-colors cursor-pointer shrink-0"
-          >
-            <Trash2 className="h-4 w-4" />
-            <span className="hidden sm:inline">Clear</span>
-          </button>
-        )}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <div className="relative" ref={voiceMenuRef}>
+            <button
+              type="button"
+              onClick={() => setVoiceMenuOpen((v) => !v)}
+              title={`Voice: ${activeVoiceId}`}
+              aria-label="Choose Nathan AI voice"
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-semibold transition-colors cursor-pointer shrink-0 ${
+                voiceMenuOpen
+                  ? 'bg-[#1d6feb] text-white'
+                  : 'bg-black/5 dark:bg-white/8 text-[#475569] dark:text-[#cbd5e1] hover:opacity-85'
+              }`}
+            >
+              <Volume2 className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{activeVoiceId}</span>
+            </button>
+
+            {voiceMenuOpen && (
+              <div className="absolute right-0 top-10 z-40 w-64 rounded-2xl border border-black/10 dark:border-white/12 bg-white dark:bg-[#0d1826] p-2 shadow-2xl">
+                <div className="flex items-center justify-between px-2 py-1.5">
+                  <p className="text-[11px] font-bold text-[#0f172a] dark:text-white">
+                    Choose voice
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (effectiveAutoSpeak) stopSpeechPlayback();
+                      if (onToggleAutoSpeak) {
+                        onToggleAutoSpeak();
+                      } else {
+                        setLocalAutoSpeak((v) => !v);
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold cursor-pointer ${
+                      effectiveAutoSpeak
+                        ? 'bg-[#1d6feb]/15 text-[#1d6feb] dark:text-[#60a5fa]'
+                        : 'bg-black/5 dark:bg-white/8 text-[#64748b] dark:text-[#94a3b8]'
+                    }`}
+                  >
+                    {effectiveAutoSpeak ? (
+                      <>
+                        <Volume2 className="h-3 w-3" /> Auto ON
+                      </>
+                    ) : (
+                      <>
+                        <VolumeX className="h-3 w-3" /> Auto OFF
+                      </>
+                    )}
+                  </button>
+                </div>
+                <div className="space-y-1">
+                  {NATHAN_VOICES.map((voice) => {
+                    const active = voice.id === activeVoiceId;
+                    const previewKey = `preview_${voice.id}`;
+                    const isPlaying = speakingMsgId === previewKey;
+                    const isLoading = loadingAudioMsgId === previewKey;
+                    return (
+                      <div
+                        key={voice.id}
+                        className={`flex items-center gap-1.5 rounded-xl px-2 py-1.5 transition-colors ${
+                          active
+                            ? 'bg-[#1d6feb]/10 text-[#1d6feb] dark:text-[#60a5fa]'
+                            : 'hover:bg-black/5 dark:hover:bg-white/5 text-[#0f172a] dark:text-white'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onChangeVoice?.(voice.id);
+                            setVoiceMenuOpen(false);
+                          }}
+                          className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
+                        >
+                          <span className="flex h-4 w-4 shrink-0 items-center justify-center">
+                            {active && <Check className="h-3.5 w-3.5" />}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-xs font-semibold">
+                              {voice.label}
+                            </span>
+                            <span className="block truncate text-[10px] text-[#64748b] dark:text-[#94a3b8]">
+                              {voice.tagline}
+                            </span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isLoading}
+                          onClick={() =>
+                            void playSpeechForMessage(previewKey, voice.sampleLine, voice.id)
+                          }
+                          aria-label={isPlaying ? `Stop ${voice.label}` : `Preview ${voice.label}`}
+                          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-black/5 dark:bg-white/8 hover:opacity-80 cursor-pointer disabled:opacity-50"
+                        >
+                          {isLoading ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : isPlaying ? (
+                            <Square className="h-2.5 w-2.5 fill-current" />
+                          ) : (
+                            <Volume2 className="h-3 w-3" />
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+          {onStartVideoCall && (
+            <button
+              type="button"
+              onClick={onStartVideoCall}
+              title="Video Call Nathan AI (Gestures & Lip Sync)"
+              aria-label="Video Call Nathan AI"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full bg-[#1d6feb] hover:bg-[#1558c4] px-3 py-1.5 text-xs font-semibold text-white shadow-sm active:scale-95 transition-all cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <Video className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Video</span>
+            </button>
+          )}
+          {onStartVoiceCall && (
+            <button
+              type="button"
+              onClick={onStartVoiceCall}
+              title="Call Nathan AI (Live Voice)"
+              aria-label="Call Nathan AI"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full bg-gradient-to-r from-[#10c998] to-[#06b6d4] px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:opacity-95 active:scale-95 transition-all cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <Phone className="h-3.5 w-3.5" />
+              <span>Call</span>
+            </button>
+          )}
+          {messages.length > 0 && (
+            <button
+              type="button"
+              onClick={handleClear}
+              title="Clear conversation"
+              aria-label="Clear conversation"
+              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[#64748b] dark:text-[#94a3b8] hover:bg-red-500/10 hover:text-red-500 transition-colors cursor-pointer shrink-0"
+            >
+              <Trash2 className="h-4 w-4" />
+              <span className="hidden sm:inline">Clear</span>
+            </button>
+          )}
+        </div>
       </header>
 
       {/* Messages Area */}
@@ -842,7 +1095,33 @@ export const NathanAiPanel: React.FC<NathanAiPanelProps> = ({
                     )}
 
                     {msg.text && renderFormattedText(msg.text)}
-                    <div className="mt-1 flex items-center justify-end gap-2 text-[10px] opacity-65">
+                    <div className="mt-1 flex items-center justify-end gap-2.5 text-[10px] opacity-70">
+                      {!isUser && (
+                        <button
+                          type="button"
+                          onClick={() => void playSpeechForMessage(msg.id, msg.text)}
+                          disabled={loadingAudioMsgId === msg.id}
+                          className="inline-flex items-center gap-1 hover:opacity-100 cursor-pointer"
+                          title={speakingMsgId === msg.id ? 'Stop voice' : 'Listen'}
+                        >
+                          {loadingAudioMsgId === msg.id ? (
+                            <>
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                              Loading
+                            </>
+                          ) : speakingMsgId === msg.id ? (
+                            <>
+                              <Square className="h-2.5 w-2.5 fill-current" />
+                              Stop
+                            </>
+                          ) : (
+                            <>
+                              <Volume2 className="h-3 w-3" />
+                              Listen
+                            </>
+                          )}
+                        </button>
+                      )}
                       {!isUser && (
                         <button
                           type="button"

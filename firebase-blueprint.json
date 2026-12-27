@@ -38,6 +38,8 @@
         "readReceipts": { "type": "boolean" },
         "soundNotifications": { "type": "boolean" },
         "browserNotifications": { "type": "boolean" },
+        "nathanAiVoice": { "type": "string", "enum": ["Zephyr", "Puck", "Charon", "Kore", "Fenrir"] },
+        "nathanAiAutoSpeak": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "phone", "theme", "readReceipts", "soundNotifications", "browserNotifications", "updatedAt"]

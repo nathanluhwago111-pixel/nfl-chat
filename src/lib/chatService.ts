@@ -370,6 +370,8 @@ export async function updateUserPrivatePrefs(
     readReceipts: boolean;
     soundNotifications: boolean;
     browserNotifications: boolean;
+    nathanAiVoice: string;
+    nathanAiAutoSpeak: boolean;
   }>
 ): Promise<void> {
   const path = `users/${uid}/private/info`;

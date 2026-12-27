@@ -110,7 +110,9 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'uid', 'email', 'phone', 'theme', 'readReceipts',
-          'soundNotifications', 'browserNotifications', 'updatedAt'
+          'soundNotifications', 'browserNotifications',
+          'nathanAiVoice', 'nathanAiAutoSpeak',
+          'updatedAt'
         ])
         && isValidId(data.uid)
         && isValidStr(data.email, 0, 254)
@@ -119,6 +121,8 @@ service cloud.firestore {
         && data.readReceipts is bool
         && data.soundNotifications is bool
         && data.browserNotifications is bool
+        && (!('nathanAiVoice' in data) || data.nathanAiVoice in ['Zephyr', 'Puck', 'Charon', 'Kore', 'Fenrir'])
+        && (!('nathanAiAutoSpeak' in data) || data.nathanAiAutoSpeak is bool)
         && data.updatedAt is timestamp;
     }
 
@@ -382,7 +386,9 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'email', 'phone', 'theme', 'readReceipts',
-            'soundNotifications', 'browserNotifications', 'updatedAt'
+            'soundNotifications', 'browserNotifications',
+            'nathanAiVoice', 'nathanAiAutoSpeak',
+            'updatedAt'
           ]);
       }
 

@@ -1,4 +1,5 @@
 import type { Timestamp } from 'firebase/firestore';
+import type { NathanVoiceId } from './nathanVoices';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 
@@ -32,6 +33,8 @@ export interface UserPrivateInfo {
   readReceipts: boolean;
   soundNotifications: boolean;
   browserNotifications: boolean;
+  nathanAiVoice?: NathanVoiceId;
+  nathanAiAutoSpeak?: boolean;
   updatedAt: Timestamp | null;
 }
 

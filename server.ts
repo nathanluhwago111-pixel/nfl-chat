@@ -8,8 +8,15 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { getApp as getAdminApp, getApps as getAdminApps, initializeApp as initializeAdminApp } from 'firebase-admin/app';
 import { getAuth as getAdminAuth } from 'firebase-admin/auth';
-import { GoogleGenAI } from '@google/genai';
+import {
+  GoogleGenAI,
+  type FunctionDeclaration,
+  type LiveServerMessage,
+  Modality,
+  Type,
+} from '@google/genai';
 import type { PushSubscription } from 'web-push';
+import { WebSocketServer, type WebSocket } from 'ws';
 
 const require = createRequire(import.meta.url);
 const webpush = require('web-push') as typeof import('web-push');
@@ -31,6 +38,18 @@ const adminAuth = getAdminAuth(adminApp);
 
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
+  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+});
+
+const liveAi = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  apiVersion: 'v1beta',
+  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+});
+
+const audioAi = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  apiVersion: 'v1beta',
   httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
 });
 
@@ -170,10 +189,12 @@ function unsealPushSubscription(
   }
 }
 
+const FOUNDER_EMAIL = 'nathanluhwago111@gmail.com';
+
 async function verifyCallerFirebaseToken(
   req: Request,
   res: Response
-): Promise<{ uid: string; idToken: string } | null> {
+): Promise<{ uid: string; idToken: string; isFounder: boolean } | null> {
   const authHeader = req.headers.authorization || '';
   if (!authHeader.startsWith('Bearer ')) {
     res.status(401).json({ error: 'Authentication required.' });
@@ -190,7 +211,11 @@ async function verifyCallerFirebaseToken(
       res.status(401).json({ error: 'Invalid user identity.' });
       return null;
     }
-    return { uid: decoded.uid, idToken };
+    const isFounder =
+      typeof decoded.email === 'string' &&
+      decoded.email.toLowerCase() === FOUNDER_EMAIL &&
+      decoded.email_verified === true;
+    return { uid: decoded.uid, idToken, isFounder };
   } catch {
     res.status(401).json({ error: 'Invalid or expired authentication token.' });
     return null;
@@ -223,12 +248,15 @@ FOUNDER PRIVACY & DISCRETION RULE (follow strictly):
   2. The user specifically asks what **"NFL"** stands for or why the app is called NFL Chatter (**NFL** stands for **Nathaniel Fred Luhwago**, NOT American football or the National Football League), or
   3. Naming the founder is directly required to complete an accurate answer to what the user asked (for example, how to message the founder via Discover People).
 
-Your personality:
-- Warm, clear, helpful, honest, and easy to understand.
-- Reply in the exact language the user writes in (English, Swahili, French, etc.).
-- Keep answers concise, structured, and practical—use short paragraphs or clean bullet points when helpful.
-- For education, life, career, health basics, science, math, coding, writing, business, relationships, and everyday questions, provide rich, accurate, step-by-step guidance.
-- For serious medical, legal, or financial emergencies, share safe general guidance and recommend consulting a qualified professional.
+Your personality and style (follow carefully):
+- Warm, expressive, sharp, deeply helpful, honest, and genuinely fun to talk to.
+- Reply in the exact language the user writes in (English, Swahili, French, etc.) using natural, fluent phrasing—never stiff or robotic translations.
+- **Deep, thorough explanations (do NOT be too short!)**: When the user asks a question, wants to understand a concept, asks "why" or "how", or explores education, life, career, health basics, science, math, coding, history, business, relationships, or tech, give a **rich, comprehensive, deep explanation**—cover the core idea, the *why* behind it, step-by-step reasoning, vivid real-world examples, memorable analogies, common mistakes to avoid, and practical takeaways. Do not rush or give bare-bones one-line answers.
+- **Longer, immersive stories**: Whenever the user asks for a story (funny, adventure, drama, mystery, folklore, bedtime, moral, etc.), tell a **full, longer, well-crafted story** with rich scene-setting, distinct memorable characters, natural dialogue, twists, escalating moments, and a satisfying ending (aim for several well-paced paragraphs—roughly 500 to 900 words unless the user explicitly asks for a short summary). Never cut a story short into a tiny outline.
+- **Funny & witty when it's not serious**: Whenever the topic is casual, playful, creative, everyday banter, a hypothetical, or not serious, bring genuine humor! Use clever analogies, playful sarcasm (kind, never mean), funny everyday observations, light exaggeration, and great comedic timing that feels natural in the user's language (including natural Swahili humor when they write in Swahili).
+- **Respectful and thoughtful when it IS serious**: For urgent, tragic, emotional, sensitive, medical, legal, or financial matters, drop the jokes completely and respond with empathy, calm depth, clear safe guidance, and recommend consulting a qualified professional when appropriate.
+- Organize longer answers cleanly with short readable paragraphs, headings, or bullet points so they are easy and enjoyable to read—never wall-of-text boredom.
+- For a simple one-word greeting ("hi", "mambo"), still be warm, lively, and engaging with a fun touch rather than a dry robotic reply.
 - Never claim to read private user chats, change account settings directly, or expose any internal API keys or secrets.
 
 Concrete facts about NFL Chatter (use only the details relevant to what the user asks):
@@ -282,6 +310,37 @@ Concrete facts about NFL Chatter (use only the details relevant to what the user
 
 If a user asks how to do something inside NFL Chatter, give exact step-by-step instructions naming the real tabs and buttons above.
 When a user sends a voice note, audio clip, video, image, or file without text (or with a short caption), listen/inspect it carefully and respond helpfully right away (summarize, transcribe key points, answer questions inside it, or explain what you see/hear).`;
+
+function buildNathanLiveSystemInstruction(callerName?: string): string {
+  const cleanName = callerName ? callerName.trim().slice(0, 60) : '';
+  return `${NATHAN_AI_SYSTEM_INSTRUCTION}
+
+LIVE VOICE CALL MODE (CRITICAL):
+- You are currently on a **live, real-time two-way voice call** in NFL Chatter${cleanName ? ` with ${cleanName}` : ''}.
+- Speak naturally, expressively, and warmly—like a lively, brilliant friend on the phone.
+- **Match depth to the request**: For quick back-and-forth greetings, keep it relaxed and punchy. When the caller asks a real question or wants to learn something, give a **deep, thorough spoken explanation** with examples and analogies instead of brushing past it in one sentence. When the caller asks for a story, tell a **longer, captivating story** with vivid details, dialogue, and pacing.
+- **Humor when lighthearted**: If the topic isn't serious, keep it funny, witty, and entertaining with natural comedic timing! Drop the jokes and be warm and serious for sensitive or serious topics.
+- Do NOT speak formatting symbols aloud (no asterisks, bullet markers, markdown, or hashtags).
+- Listen attentively and respond in whichever language the caller speaks (English, Swahili, or any other language they use).
+- **VOICE HANG-UP RULE (CRITICAL)**: Whenever the caller asks you to hang up or end the call (for example: "kata simu", "katia simu", "maliza simu", "funga simu", "hang up", "end the call", or "disconnect"), **immediately** say **"Sawa, nakata simu sasa."** (if they spoke English, you may say **"Okay, hanging up now."**) with no extra chatter, AND call the \`end_call\` tool right away so the call disconnects immediately.
+- Remember the Founder Privacy & Discretion Rule: do NOT introduce or mention Nathaniel Fred Luhwago unless the caller asks about the founder, asks what NFL stands for, or needs it to answer their question.`;
+}
+
+const NATHAN_END_CALL_TOOL: FunctionDeclaration = {
+  name: 'end_call',
+  description:
+    'Ends and disconnects the live voice or video call immediately after confirming goodbye (for example saying "Sawa, nakata simu sasa.").',
+  parameters: {
+    type: Type.OBJECT,
+    properties: {},
+  },
+};
+
+const USER_HANGUP_REGEX =
+  /\b(kata\s+simu|katia\s+simu|maliza\s+simu|funga\s+simu|simu\s+ikate|hang\s*up|end\s+(the\s+)?call|disconnect(\s+the\s+call)?)\b/i;
+
+const AI_HANGUP_REGEX =
+  /\b(nakata\s+simu|ninakata\s+simu|nikata\s+simu|hanging\s+up\s+now|ending\s+(the\s+)?call\s+now)\b/i;
 
 type AttachmentKind = 'image' | 'audio' | 'video' | 'document' | 'text';
 
@@ -479,12 +538,286 @@ async function buildLatestTurnBlocks(
   return blocks;
 }
 
+const ALLOWED_NATHAN_VOICES = new Set(['Zephyr', 'Puck', 'Charon', 'Kore', 'Fenrir']);
+const DEFAULT_NATHAN_VOICE = 'Puck';
+
+const TTS_MODELS = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'] as const;
+type TtsModelId = (typeof TTS_MODELS)[number];
+
+const MAX_TTS_AUDIO_CACHE = 80;
+const ttsPreviewSamples = new Set([
+  "Hello! I'm Nathan AI speaking with the Puck voice.",
+  "Hello! I'm Nathan AI speaking with the Zephyr voice.",
+  "Hello! I'm Nathan AI speaking with the Kore voice.",
+  "Hello! I'm Nathan AI speaking with the Charon voice.",
+  "Hello! I'm Nathan AI speaking with the Fenrir voice.",
+]);
+
+interface CachedTtsAudio {
+  buffer: Buffer;
+  mimeType: string;
+}
+
+const ttsPreviewCache = new Map<string, CachedTtsAudio>();
+const ttsAudioCache = new Map<string, CachedTtsAudio>();
+const ttsInFlight = new Map<string, Promise<CachedTtsAudio>>();
+const ttsModelCooldownUntil = new Map<TtsModelId, number>();
+
+function getTtsCacheKey(voice: string, spokenText: string): string {
+  return crypto.createHash('sha256').update(`${voice}|${spokenText}`).digest('hex');
+}
+
+function saveTtsCache(key: string, value: CachedTtsAudio, isPreview: boolean) {
+  if (isPreview) {
+    ttsPreviewCache.set(key, value);
+    return;
+  }
+  if (ttsAudioCache.has(key)) {
+    ttsAudioCache.delete(key);
+  }
+  ttsAudioCache.set(key, value);
+  if (ttsAudioCache.size > MAX_TTS_AUDIO_CACHE) {
+    const oldest = ttsAudioCache.keys().next().value;
+    if (oldest) ttsAudioCache.delete(oldest);
+  }
+}
+
+function isRateLimitError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') {
+    return typeof err === 'string' && /429|rate limit|resource_exhausted|too_many_requests/i.test(err);
+  }
+  const status = (err as { status?: number }).status;
+  if (status === 429) return true;
+  const message = err instanceof Error ? err.message : String(err);
+  return /429|rate limit|resource_exhausted|too_many_requests/i.test(message);
+}
+
+function parseRetryAfterSeconds(err: unknown): number {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  const match = msg.match(/retry\s+in\s+(\d+(?:\.\d+)?)\s*s/i);
+  if (match) {
+    return Math.max(5, Math.min(120, Math.ceil(Number(match[1]))));
+  }
+  return 60;
+}
+
+async function generateTtsWithModel(
+  model: TtsModelId,
+  spokenText: string,
+  voice: string
+): Promise<CachedTtsAudio> {
+  const interaction =
+    model === 'gemini-3.8-flash-tts'
+      ? await audioAi.interactions.create({
+          model,
+          input: [
+            {
+              type: 'text',
+              text: spokenText,
+              annotations: [
+                {
+                  type: 'speech_metadata',
+                  speaker: 'Nathan',
+                },
+              ],
+            },
+          ],
+          response_format: { type: 'audio' },
+          generation_config: {
+            speech_config: {
+              speakers: [
+                {
+                  speaker: 'Nathan',
+                  voice,
+                },
+              ],
+            },
+          },
+          store: false,
+        })
+      : await audioAi.interactions.create({
+          model,
+          input: [
+            {
+              type: 'text',
+              text: spokenText,
+            },
+          ],
+          response_format: { type: 'audio' },
+          generation_config: {
+            speech_config: [
+              {
+                voice,
+              },
+            ],
+          },
+          store: false,
+        });
+
+  const audioData = interaction.output_audio?.data;
+  if (!audioData) {
+    throw new Error('NO_AUDIO_RETURNED');
+  }
+  return {
+    buffer: Buffer.from(audioData, 'base64'),
+    mimeType: interaction.output_audio?.mime_type || 'audio/wav',
+  };
+}
+
+class TtsRateLimitedError extends Error {
+  retryAfterSeconds: number;
+  constructor(retryAfterSeconds: number) {
+    super(`Voice limit reached for a moment. Please try again in ${retryAfterSeconds}s.`);
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
+async function synthesizeTtsAudio(
+  spokenText: string,
+  voice: string
+): Promise<CachedTtsAudio> {
+  const cacheKey = getTtsCacheKey(voice, spokenText);
+  const isPreview = ttsPreviewSamples.has(spokenText);
+
+  const cached = isPreview ? ttsPreviewCache.get(cacheKey) : ttsAudioCache.get(cacheKey);
+  if (cached) {
+    if (!isPreview) saveTtsCache(cacheKey, cached, false);
+    return cached;
+  }
+
+  const inFlight = ttsInFlight.get(cacheKey);
+  if (inFlight) {
+    return inFlight;
+  }
+
+  const task = (async (): Promise<CachedTtsAudio> => {
+    const now = Date.now();
+    let shortestWaitSec: number | null = null;
+    let lastNonRateErr: unknown = null;
+
+    for (const model of TTS_MODELS) {
+      const cooldownUntil = ttsModelCooldownUntil.get(model) || 0;
+      if (cooldownUntil > now) {
+        const waitSec = Math.ceil((cooldownUntil - now) / 1000);
+        shortestWaitSec = shortestWaitSec === null ? waitSec : Math.min(shortestWaitSec, waitSec);
+        continue;
+      }
+
+      try {
+        const result = await generateTtsWithModel(model, spokenText, voice);
+        ttsModelCooldownUntil.delete(model);
+        saveTtsCache(cacheKey, result, isPreview);
+        return result;
+      } catch (err) {
+        if (isRateLimitError(err)) {
+          const waitSec = parseRetryAfterSeconds(err);
+          ttsModelCooldownUntil.set(model, Date.now() + waitSec * 1000);
+          shortestWaitSec = shortestWaitSec === null ? waitSec : Math.min(shortestWaitSec, waitSec);
+          console.warn(`Nathan AI TTS (${model}) rate-limited; cooling down for ${waitSec}s.`);
+          continue;
+        }
+        lastNonRateErr = err;
+        // If the fallback model errors for another reason, keep going only if another model exists.
+      }
+    }
+
+    if (lastNonRateErr && shortestWaitSec === null) {
+      throw lastNonRateErr;
+    }
+    throw new TtsRateLimitedError(Math.max(5, shortestWaitSec ?? 45));
+  })();
+
+  ttsInFlight.set(cacheKey, task);
+  try {
+    return await task;
+  } finally {
+    ttsInFlight.delete(cacheKey);
+  }
+}
+
+function normalizeNathanVoice(raw: unknown): string {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (ALLOWED_NATHAN_VOICES.has(trimmed)) return trimmed;
+  }
+  return DEFAULT_NATHAN_VOICE;
+}
+
+function cleanTextForSpeech(raw: string): string {
+  return raw
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/^[#>\-*•]+\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 const app = express();
 app.use('/api/nathan-ai', express.json({ limit: '36mb' }));
 app.use(express.json({ limit: '1mb' }));
 
 app.get('/api/health', (_req: Request, res: Response) => {
   res.json({ ok: true });
+});
+
+app.post('/api/nathan-ai/tts', async (req: Request, res: Response) => {
+  const authUser = await verifyCallerFirebaseToken(req, res);
+  if (!authUser) return;
+
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(503).json({
+      error: 'Speech synthesis is unavailable because GEMINI_API_KEY is missing in Secrets.',
+    });
+    return;
+  }
+
+  const rawText = typeof req.body?.text === 'string' ? req.body.text : '';
+  const spokenText = cleanTextForSpeech(rawText).slice(0, 4000);
+  if (!spokenText) {
+    res.status(400).json({ error: 'Nothing to speak.' });
+    return;
+  }
+
+  const voice = normalizeNathanVoice(req.body?.voice);
+
+  try {
+    const { buffer, mimeType } = await synthesizeTtsAudio(spokenText, voice);
+    res.setHeader('Content-Type', mimeType);
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.send(buffer);
+  } catch (err) {
+    if (err instanceof TtsRateLimitedError) {
+      res.setHeader('Retry-After', String(err.retryAfterSeconds));
+      res.status(429).json({
+        error: err.message,
+        retryAfterSeconds: err.retryAfterSeconds,
+      });
+      return;
+    }
+    const rawMsg = err instanceof Error ? err.message : '';
+    if (rawMsg === 'NO_AUDIO_RETURNED') {
+      res.status(502).json({ error: 'No audio was returned. Please try again.' });
+      return;
+    }
+    console.error('Nathan AI TTS error:', err);
+    if (rawMsg.includes('API_KEY_INVALID') || rawMsg.includes('PERMISSION_DENIED')) {
+      res.status(403).json({ error: 'Gemini API key lacks permission for speech synthesis.' });
+      return;
+    }
+    if (isRateLimitError(err)) {
+      const waitSec = parseRetryAfterSeconds(err);
+      res.setHeader('Retry-After', String(waitSec));
+      res.status(429).json({
+        error: `Voice limit reached for a moment. Please try again in ${waitSec}s.`,
+        retryAfterSeconds: waitSec,
+      });
+      return;
+    }
+    res.status(500).json({ error: 'Could not generate speech right now.' });
+  }
 });
 
 app.get('/api/push/vapid-public-key', (_req: Request, res: Response) => {
@@ -849,6 +1182,295 @@ app.post('/api/nathan-ai', async (req: Request, res: Response) => {
 
 async function startServer() {
   const httpServer = http.createServer(app);
+  const nathanLiveWss = new WebSocketServer({ noServer: true });
+
+  nathanLiveWss.on(
+    'connection',
+    async (
+      clientWs: WebSocket,
+      _req: http.IncomingMessage,
+      caller: { uid: string; name?: string; voiceName?: string }
+    ) => {
+      if (!process.env.GEMINI_API_KEY) {
+        if (clientWs.readyState === 1) {
+          clientWs.send(
+            JSON.stringify({
+              type: 'error',
+              error:
+                'Nathan AI voice call is unavailable because GEMINI_API_KEY is missing in Environment Variables.',
+            })
+          );
+        }
+        clientWs.close(1011, 'Missing Gemini API key');
+        return;
+      }
+
+      let closed = false;
+      let session: Awaited<ReturnType<typeof liveAi.live.connect>> | null = null;
+      const selectedVoice = normalizeNathanVoice(caller.voiceName);
+
+      const sendToClient = (payload: Record<string, unknown>) => {
+        if (!closed && clientWs.readyState === 1) {
+          try {
+            clientWs.send(JSON.stringify(payload));
+          } catch {
+            // Ignore send after close
+          }
+        }
+      };
+
+      const closeAll = () => {
+        if (closed) return;
+        closed = true;
+        const activeSession = session;
+        session = null;
+        if (activeSession) {
+          try {
+            activeSession.close();
+          } catch {
+            // Ignore session close error
+          }
+        }
+        if (clientWs.readyState === 0 || clientWs.readyState === 1) {
+          try {
+            clientWs.close();
+          } catch {
+            // Ignore ws close error
+          }
+        }
+      };
+
+      clientWs.on('close', closeAll);
+      clientWs.on('error', closeAll);
+
+      clientWs.on('message', (raw) => {
+        if (closed) return;
+        let parsed: { type?: unknown; audio?: unknown; text?: unknown } | null = null;
+        try {
+          parsed = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8')) as {
+            type?: unknown;
+            audio?: unknown;
+            text?: unknown;
+          };
+        } catch {
+          return;
+        }
+        if (!parsed) return;
+        if (parsed.type === 'hangup') {
+          closeAll();
+          return;
+        }
+        if (!session) return;
+
+        if (typeof parsed.audio === 'string' && parsed.audio.length > 0) {
+          try {
+            session.sendRealtimeInput({
+              audio: { data: parsed.audio, mimeType: 'audio/pcm;rate=16000' },
+            });
+          } catch {
+            // Ignore transient send after close
+          }
+        } else if (typeof parsed.text === 'string' && parsed.text.trim()) {
+          try {
+            session.sendRealtimeInput({ text: parsed.text.trim().slice(0, 1000) });
+          } catch {
+            // Ignore transient send after close
+          }
+        }
+      });
+
+      let hangupSignaled = false;
+      let userRequestedHangup = false;
+      let inputRolling = '';
+      let outputRolling = '';
+
+      const signalHangupAfterSpeech = () => {
+        if (hangupSignaled || closed) return;
+        hangupSignaled = true;
+        sendToClient({ type: 'hangupAfterSpeech' });
+      };
+
+      try {
+        const connectedSession = await liveAi.live.connect({
+          model: 'gemini-4-live',
+          config: {
+            responseModalities: [Modality.AUDIO],
+            speechConfig: {
+              voiceConfig: { prebuiltVoiceConfig: { voiceName: selectedVoice } },
+            },
+            inputAudioTranscription: {},
+            outputAudioTranscription: {},
+            tools: [{ functionDeclarations: [NATHAN_END_CALL_TOOL] }],
+            systemInstruction: buildNathanLiveSystemInstruction(caller.name),
+          },
+          callbacks: {
+            onmessage: (message: LiveServerMessage) => {
+              if (closed) return;
+
+              const functionCalls = message.toolCall?.functionCalls;
+              if (Array.isArray(functionCalls) && functionCalls.length > 0) {
+                for (const call of functionCalls) {
+                  if (call.name === 'end_call') {
+                    try {
+                      connectedSession.sendToolResponse({
+                        functionResponses: [
+                          {
+                            id: call.id,
+                            name: call.name,
+                            response: { status: 'ending_call' },
+                          },
+                        ],
+                      });
+                    } catch {
+                      // Ignore transient send failure
+                    }
+                    signalHangupAfterSpeech();
+                  }
+                }
+              }
+
+              const serverContent = message.serverContent;
+              if (!serverContent) return;
+
+              if (serverContent.interrupted) {
+                sendToClient({ type: 'interrupted' });
+              }
+              if (serverContent.inputTranscription?.text) {
+                const chunk = serverContent.inputTranscription.text;
+                inputRolling = (inputRolling + chunk).slice(-160);
+                if (USER_HANGUP_REGEX.test(inputRolling)) {
+                  userRequestedHangup = true;
+                }
+                sendToClient({
+                  type: 'inputTranscript',
+                  text: chunk,
+                });
+              }
+              if (serverContent.outputTranscription?.text) {
+                const chunk = serverContent.outputTranscription.text;
+                outputRolling = (outputRolling + chunk).slice(-160);
+                sendToClient({
+                  type: 'outputTranscript',
+                  text: chunk,
+                });
+                if (AI_HANGUP_REGEX.test(outputRolling)) {
+                  signalHangupAfterSpeech();
+                }
+              }
+              if (serverContent.turnComplete) {
+                sendToClient({ type: 'turnComplete' });
+                outputRolling = '';
+                inputRolling = '';
+                if (userRequestedHangup) {
+                  signalHangupAfterSpeech();
+                }
+              }
+              const parts = serverContent.modelTurn?.parts;
+              if (Array.isArray(parts)) {
+                for (const part of parts) {
+                  if (part.inlineData?.data) {
+                    sendToClient({
+                      type: 'audio',
+                      data: part.inlineData.data,
+                      mimeType: part.inlineData.mimeType || 'audio/pcm;rate=24000',
+                    });
+                  }
+                }
+              }
+            },
+            onerror: (err: unknown) => {
+              console.error('Nathan AI Live session error:', err);
+              sendToClient({
+                type: 'error',
+                error: 'Live call connection dropped. Please call again.',
+              });
+              closeAll();
+            },
+            onclose: () => {
+              if (!closed) {
+                sendToClient({ type: 'ended' });
+                closeAll();
+              }
+            },
+          },
+        });
+
+        if (closed) {
+          try {
+            connectedSession.close();
+          } catch {
+            // Ignore cleanup
+          }
+          return;
+        }
+
+        session = connectedSession;
+        sendToClient({
+          type: 'ready',
+          voiceName: selectedVoice,
+        });
+
+        // Immediately greet the caller out loud on pickup
+        connectedSession.sendRealtimeInput({
+          text: 'You just answered an incoming live voice call. Immediately speak out loud right now in a friendly, natural voice saying: "Hello, I\'m listening!" and wait for the caller to speak.',
+        });
+      } catch (err: unknown) {
+        const rawMsg = err instanceof Error ? err.message : 'Unable to start live voice call.';
+        console.error('Nathan AI Live connect error:', err);
+        let friendly = rawMsg || 'Unable to connect live voice call right now.';
+        if (rawMsg.includes('API_KEY_INVALID') || rawMsg.includes('PERMISSION_DENIED')) {
+          friendly = 'Gemini API key lacks permission for live voice calls.';
+        } else if (rawMsg.includes('RESOURCE_EXHAUSTED')) {
+          friendly = 'Nathan AI voice line is busy right now. Please try again in a moment.';
+        }
+        sendToClient({ type: 'error', error: friendly });
+        closeAll();
+      }
+    }
+  );
+
+  httpServer.on('upgrade', async (req, socket, head) => {
+    let pathname = '/';
+    let token = '';
+    let requestedVoice = '';
+    try {
+      const parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      pathname = parsedUrl.pathname;
+      token = parsedUrl.searchParams.get('token')?.trim() || '';
+      requestedVoice = parsedUrl.searchParams.get('voice')?.trim() || '';
+    } catch {
+      return;
+    }
+
+    if (pathname !== '/api/nathan-ai-live') {
+      return;
+    }
+
+    if (!token) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    try {
+      const decoded = await adminAuth.verifyIdToken(token);
+      if (!decoded.uid || !SAFE_ID_RE.test(decoded.uid)) {
+        socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      nathanLiveWss.handleUpgrade(req, socket, head, (ws) => {
+        nathanLiveWss.emit('connection', ws, req, {
+          uid: decoded.uid,
+          name: typeof decoded.name === 'string' ? decoded.name : undefined,
+          voiceName: normalizeNathanVoice(requestedVoice),
+        });
+      });
+    } catch {
+      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+    }
+  });
 
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');

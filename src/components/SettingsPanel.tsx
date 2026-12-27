@@ -44,6 +44,12 @@ import {
   isWebPushSupported,
   removePushSubscription,
 } from '../lib/pushClient';
+import { synthesizeNathanSpeech } from '../lib/nathanVoiceClient';
+import {
+  NATHAN_VOICES,
+  normalizeNathanVoiceId,
+  type NathanVoiceId,
+} from '../lib/nathanVoices';
 import {
   getSavedRingtoneId,
   playRingtonePreview,
@@ -132,9 +138,26 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   const [selectedRingtoneId, setSelectedRingtoneId] = useState<string>(() => getSavedRingtoneId());
   const [previewingRingtoneId, setPreviewingRingtoneId] = useState<string | null>(null);
 
+  // Nathan AI voice selection & preview state
+  const selectedNathanVoice = normalizeNathanVoiceId(privateInfo.nathanAiVoice);
+  const autoSpeakNathan = privateInfo.nathanAiAutoSpeak !== false;
+  const [previewingVoiceId, setPreviewingVoiceId] = useState<NathanVoiceId | null>(null);
+  const [loadingVoicePreviewId, setLoadingVoicePreviewId] = useState<NathanVoiceId | null>(null);
+  const [voiceError, setVoiceError] = useState('');
+  const testAudioRef = useRef<HTMLAudioElement | null>(null);
+  const testAudioUrlRef = useRef<string | null>(null);
+
   useEffect(() => {
     return () => {
       stopRingtonePreview();
+      if (testAudioRef.current) {
+        testAudioRef.current.pause();
+        testAudioRef.current = null;
+      }
+      if (testAudioUrlRef.current) {
+        URL.revokeObjectURL(testAudioUrlRef.current);
+        testAudioUrlRef.current = null;
+      }
     };
   }, []);
 
@@ -307,6 +330,65 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     new Notification('NFL Chatter', {
       body: 'Screen notifications are active!',
     });
+  };
+
+  const stopVoicePreview = () => {
+    if (testAudioRef.current) {
+      testAudioRef.current.pause();
+      testAudioRef.current = null;
+    }
+    if (testAudioUrlRef.current) {
+      URL.revokeObjectURL(testAudioUrlRef.current);
+      testAudioUrlRef.current = null;
+    }
+    setPreviewingVoiceId(null);
+  };
+
+  const handleSelectNathanVoice = async (voiceId: NathanVoiceId) => {
+    setVoiceError('');
+    onPrivateUpdated({ nathanAiVoice: voiceId });
+    await updateUserPrivatePrefs(me.uid, { nathanAiVoice: voiceId }).catch(() => {});
+  };
+
+  const handleToggleAutoSpeak = async () => {
+    const next = !autoSpeakNathan;
+    setVoiceError('');
+    onPrivateUpdated({ nathanAiAutoSpeak: next });
+    await updateUserPrivatePrefs(me.uid, { nathanAiAutoSpeak: next }).catch(() => {});
+  };
+
+  const handlePreviewNathanVoice = async (voiceId: NathanVoiceId) => {
+    if (previewingVoiceId === voiceId) {
+      stopVoicePreview();
+      return;
+    }
+    stopVoicePreview();
+    stopRingtonePreview();
+    setPreviewingRingtoneId(null);
+    setVoiceError('');
+    setLoadingVoicePreviewId(voiceId);
+
+    const option = NATHAN_VOICES.find((v) => v.id === voiceId) || NATHAN_VOICES[0];
+    try {
+      const blob = await synthesizeNathanSpeech(option.sampleLine, voiceId);
+      const url = URL.createObjectURL(blob);
+      testAudioUrlRef.current = url;
+      const audio = new Audio(url);
+      testAudioRef.current = audio;
+      setPreviewingVoiceId(voiceId);
+      audio.onended = () => {
+        setPreviewingVoiceId((cur) => (cur === voiceId ? null : cur));
+        if (testAudioUrlRef.current === url) {
+          URL.revokeObjectURL(url);
+          testAudioUrlRef.current = null;
+        }
+      };
+      await audio.play();
+    } catch (err) {
+      setVoiceError(err instanceof Error ? err.message : 'Could not play voice preview.');
+    } finally {
+      setLoadingVoicePreviewId((cur) => (cur === voiceId ? null : cur));
+    }
   };
 
   const handleToggleSound = async () => {
@@ -712,6 +794,115 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             })}
           </div>
         </div>
+      </div>
+
+      {/* Nathan AI Voice Picker (available to all users) */}
+      <div className="space-y-3 border-t border-black/8 dark:border-white/8 pt-5">
+        <div className="flex items-center justify-between gap-2">
+          <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1d6feb] dark:text-[#60a5fa]">
+            <Volume2 className="h-3.5 w-3.5" />
+            Nathan AI Voice ({NATHAN_VOICES.length})
+          </p>
+          {previewingVoiceId && (
+            <button
+              type="button"
+              onClick={stopVoicePreview}
+              className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-500 hover:underline cursor-pointer"
+            >
+              <Square className="h-3 w-3 fill-current" />
+              Stop preview
+            </button>
+          )}
+        </div>
+
+        <p className="text-xs leading-relaxed text-[#64748b] dark:text-[#94a3b8]">
+          Choose the voice Nathan AI uses when speaking to you in live calls and chat replies.
+        </p>
+
+        <div className="space-y-1.5">
+          {NATHAN_VOICES.map((voice) => {
+            const active = voice.id === selectedNathanVoice;
+            const isPlaying = voice.id === previewingVoiceId;
+            const isLoading = voice.id === loadingVoicePreviewId;
+            return (
+              <div
+                key={voice.id}
+                className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 transition-colors ${
+                  active
+                    ? 'border-[#1d6feb] bg-[#1d6feb]/8'
+                    : 'border-black/8 dark:border-white/8 bg-[#f1f5f9] dark:bg-[#152334]'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => void handleSelectNathanVoice(voice.id)}
+                  className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+                >
+                  <span
+                    className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border ${
+                      active
+                        ? 'border-[#1d6feb] bg-[#1d6feb] text-white'
+                        : 'border-[#64748b]/40'
+                    }`}
+                  >
+                    {active && <Check className="h-3 w-3" />}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-xs font-semibold text-[#0f172a] dark:text-white">
+                      {voice.label}
+                    </p>
+                    <p className="truncate text-[11px] text-[#64748b] dark:text-[#94a3b8]">
+                      {voice.tagline}
+                    </p>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  disabled={isLoading}
+                  onClick={() => void handlePreviewNathanVoice(voice.id)}
+                  aria-label={isPlaying ? `Stop ${voice.label}` : `Preview ${voice.label}`}
+                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-60 ${
+                    isPlaying
+                      ? 'bg-[#1d6feb] text-white'
+                      : 'bg-white dark:bg-[#0d1826] text-[#1d6feb] dark:text-[#60a5fa] hover:opacity-85'
+                  }`}
+                >
+                  {isLoading ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : isPlaying ? (
+                    <Square className="h-3.5 w-3.5 fill-current" />
+                  ) : (
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                  )}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
+        <label className="flex items-center justify-between gap-3 pt-1 cursor-pointer">
+          <span className="text-xs font-medium text-[#0f172a] dark:text-[#e8eef6]">
+            Auto-speak Nathan AI chat replies
+          </span>
+          <input
+            type="checkbox"
+            checked={autoSpeakNathan}
+            onChange={() => void handleToggleAutoSpeak()}
+            className="h-4 w-4 accent-[#1d6feb]"
+          />
+        </label>
+
+        {voiceError && (
+          <p
+            className={`text-xs font-medium ${
+              /limit|try again in/i.test(voiceError)
+                ? 'text-amber-600 dark:text-amber-400'
+                : 'text-red-500'
+            }`}
+          >
+            {voiceError}
+          </p>
+        )}
       </div>
 
       {/* Appearance — Curated Solid & Wallpaper Themes */}

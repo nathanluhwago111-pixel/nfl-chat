@@ -29,6 +29,7 @@ import {
   Share2,
   Sun,
   Users,
+  Video,
   VolumeX,
   X,
 } from 'lucide-react';
@@ -47,6 +48,7 @@ import {
   sendPresenceHeartbeat,
   sendTextMessage,
   unhideContact,
+  updateUserPrivatePrefs,
 } from './lib/chatService';
 import { getOrCreateIdentityKeyPair, isWebCryptoAvailable } from './lib/crypto';
 import {
@@ -90,6 +92,7 @@ import { HideContactModal } from './components/HideContactModal';
 import { PWAInstallButton } from './components/InstallAppGuide';
 import { InviteModal } from './components/InviteModal';
 import { LoginScreen } from './components/LoginScreen';
+import { NathanAiCallModal } from './components/NathanAiCallModal';
 import { NathanAiIcon } from './components/NathanAiIcon';
 import { NathanAiPanel } from './components/NathanAiPanel';
 import { NewChatModal } from './components/NewChatModal';
@@ -147,6 +150,8 @@ function NflApp() {
   const [myChatFlags, setMyChatFlags] = useState<Record<string, ChatMemberDoc>>({});
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [nathanAiOpen, setNathanAiOpen] = useState(false);
+  const [nathanCallOpen, setNathanCallOpen] = useState(false);
+  const [nathanCallMode, setNathanCallMode] = useState<'audio' | 'video'>('audio');
   const [messages, setMessages] = useState<MessageDoc[]>([]);
   const [activeMembers, setActiveMembers] = useState<Record<string, ChatMemberDoc>>({});
 
@@ -246,6 +251,7 @@ function NflApp() {
         setStatuses([]);
         setCalls([]);
         setActiveCall(null);
+        setNathanCallOpen(false);
         setAuthReady(true);
         return;
       }
@@ -1202,34 +1208,47 @@ function NflApp() {
               {/* Pinned Nathan AI row (like Meta AI in WhatsApp) */}
               {chatFilter === 'all' &&
                 (!chatSearch.trim() ||
-                  'nathan ai assistant help'.includes(chatSearch.trim().toLowerCase())) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveChatId(null);
-                      setNathanAiOpen(true);
-                    }}
-                    className={`mb-1 flex w-full items-center gap-3 rounded-xl px-2.5 py-2.5 text-left transition-colors cursor-pointer ${
+                  'nathan ai assistant help call'.includes(chatSearch.trim().toLowerCase())) && (
+                  <div
+                    className={`mb-1 flex w-full items-center gap-2 rounded-xl px-2.5 py-2 transition-colors ${
                       nathanAiOpen && !activeChatId
                         ? 'bg-[#dbeafe]/70 dark:bg-[#152334]'
                         : 'hover:bg-[#f1f5f9] dark:hover:bg-[#152334]/60'
                     }`}
                   >
-                    <NathanAiIcon size="lg" />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 truncate text-sm font-bold text-[#0f172a] dark:text-white">
-                          Nathan AI
-                          <span className="rounded bg-[#06b6d4]/15 px-1.5 py-0.5 text-[9px] font-bold text-[#0284c7] dark:text-[#38bdf8]">
-                            AI
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveChatId(null);
+                        setNathanAiOpen(true);
+                      }}
+                      className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer"
+                    >
+                      <NathanAiIcon size="lg" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 truncate text-sm font-bold text-[#0f172a] dark:text-white">
+                            Nathan AI
+                            <span className="rounded bg-[#06b6d4]/15 px-1.5 py-0.5 text-[9px] font-bold text-[#0284c7] dark:text-[#38bdf8]">
+                              AI
+                            </span>
                           </span>
-                        </span>
+                        </div>
+                        <p className="mt-0.5 truncate text-xs text-[#64748b] dark:text-[#94a3b8]">
+                          Ask or call live anytime
+                        </p>
                       </div>
-                      <p className="mt-0.5 truncate text-xs text-[#64748b] dark:text-[#94a3b8]">
-                        Ask about NFL Chatter, school, life &amp; anything
-                      </p>
-                    </div>
-                  </button>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNathanCallOpen(true)}
+                      title="Call Nathan AI live"
+                      aria-label="Call Nathan AI live"
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#10c998]/15 text-[#0d9488] dark:text-[#2dd4bf] hover:bg-[#10c998]/25 transition-colors cursor-pointer"
+                    >
+                      <Phone className="h-4 w-4" />
+                    </button>
+                  </div>
                 )}
 
               {/* Unlocked Hidden Contacts (only visible when exact secret number is typed) */}
@@ -1512,6 +1531,7 @@ function NflApp() {
               savedContacts={savedContacts}
               onStartCall={handleStartCall}
               onViewProfilePhoto={setPhotoTarget}
+              onStartNathanVoiceCall={() => setNathanCallOpen(true)}
             />
           </div>
         )}
@@ -1615,6 +1635,28 @@ function NflApp() {
               </button>
               <button
                 type="button"
+                onClick={() => {
+                  setNathanCallMode('video');
+                  setNathanCallOpen(true);
+                }}
+                className="inline-flex items-center gap-2 rounded-xl bg-[#1d6feb] hover:bg-[#1558c4] px-5 py-2.5 text-sm font-semibold text-white transition-colors cursor-pointer shadow-sm"
+              >
+                <Video className="h-4 w-4" />
+                Video Call Nathan AI
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setNathanCallMode('audio');
+                  setNathanCallOpen(true);
+                }}
+                className="inline-flex items-center gap-2 rounded-xl bg-[#0d9488] hover:bg-[#0f766e] px-5 py-2.5 text-sm font-semibold text-white transition-colors cursor-pointer shadow-sm"
+              >
+                <Phone className="h-4 w-4" />
+                Call Nathan AI
+              </button>
+              <button
+                type="button"
                 onClick={() => setNewChatOpen(true)}
                 className="inline-flex items-center gap-2 rounded-xl bg-[#1d6feb] hover:bg-[#1558c4] px-5 py-2.5 text-sm font-semibold text-white transition-colors cursor-pointer"
               >
@@ -1646,6 +1688,25 @@ function NflApp() {
           <NathanAiPanel
             me={me}
             onBack={() => setNathanAiOpen(false)}
+            onStartVoiceCall={() => {
+              setNathanCallMode('audio');
+              setNathanCallOpen(true);
+            }}
+            onStartVideoCall={() => {
+              setNathanCallMode('video');
+              setNathanCallOpen(true);
+            }}
+            selectedVoice={privateInfo.nathanAiVoice}
+            autoSpeak={privateInfo.nathanAiAutoSpeak !== false}
+            onChangeVoice={(voice) => {
+              setPrivateInfo((prev) => (prev ? { ...prev, nathanAiVoice: voice } : prev));
+              void updateUserPrivatePrefs(me.uid, { nathanAiVoice: voice }).catch(() => {});
+            }}
+            onToggleAutoSpeak={() => {
+              const next = privateInfo.nathanAiAutoSpeak === false;
+              setPrivateInfo((prev) => (prev ? { ...prev, nathanAiAutoSpeak: next } : prev));
+              void updateUserPrivatePrefs(me.uid, { nathanAiAutoSpeak: next }).catch(() => {});
+            }}
             onReplyComplete={(replyText) => {
               const viewingNathan =
                 nathanAiOpenRef.current &&
@@ -1739,6 +1800,15 @@ function NflApp() {
               peer: activeCall.peer,
             });
           }}
+        />
+      )}
+
+      {nathanCallOpen && (
+        <NathanAiCallModal
+          me={me}
+          voice={privateInfo.nathanAiVoice}
+          initialMode={nathanCallMode}
+          onClose={() => setNathanCallOpen(false)}
         />
       )}
 

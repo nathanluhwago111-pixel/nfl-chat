@@ -3,6 +3,7 @@ import { Phone, Video, ArrowDownLeft, ArrowUpRight, PhoneMissed } from 'lucide-r
 import { formatChatListTime, formatDuration } from '../lib/media';
 import type { CallDoc, CallMode, ContactEntry, UserProfile } from '../lib/types';
 import { Avatar } from './Avatar';
+import { NathanAiIcon } from './NathanAiIcon';
 import type { ProfilePhotoTarget } from './ProfilePhotoViewerModal';
 
 interface CallsPanelProps {
@@ -12,6 +13,7 @@ interface CallsPanelProps {
   savedContacts: Record<string, ContactEntry>;
   onStartCall: (peer: UserProfile, chatId: string, mode: CallMode) => void;
   onViewProfilePhoto: (target: ProfilePhotoTarget) => void;
+  onStartNathanVoiceCall?: () => void;
 }
 
 export const CallsPanel: React.FC<CallsPanelProps> = ({
@@ -21,31 +23,57 @@ export const CallsPanel: React.FC<CallsPanelProps> = ({
   savedContacts,
   onStartCall,
   onViewProfilePhoto,
+  onStartNathanVoiceCall,
 }) => {
   const visibleCalls = calls.filter((call) => {
     const peerId = call.callerId === me.uid ? call.calleeId : call.callerId;
     return !savedContacts[peerId]?.hidden;
   });
 
-  if (visibleCalls.length === 0) {
-    return (
-      <div className="flex h-full flex-col items-center justify-center px-8 text-center">
-        <div className="flex h-14 w-14 items-center justify-center rounded-full bg-black/5 dark:bg-white/5 text-[#667781] dark:text-[#8696a0]">
-          <Phone className="h-6 w-6" />
-        </div>
-        <h3 className="mt-4 text-base font-semibold text-[#111b21] dark:text-[#e9edef]">
-          No recent calls
-        </h3>
-        <p className="mt-1.5 text-sm text-[#667781] dark:text-[#8696a0]">
-          Open any direct conversation to start a voice or video call.
-        </p>
-      </div>
-    );
-  }
-
   return (
     <div className="flex-1 overflow-y-auto thin-scroll px-2 py-2">
-      {visibleCalls.map((call) => {
+      {onStartNathanVoiceCall && (
+        <div className="mb-2 flex items-center gap-3 rounded-xl border border-[#06b6d4]/25 bg-gradient-to-r from-[#10c998]/10 via-[#06b6d4]/10 to-[#7c3aed]/10 px-2.5 py-2.5">
+          <NathanAiIcon size="lg" />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5">
+              <p className="truncate text-[15px] font-bold text-[#111b21] dark:text-[#e9edef]">
+                Nathan AI
+              </p>
+              <span className="rounded bg-[#06b6d4]/20 px-1.5 py-0.5 text-[9px] font-bold text-[#0284c7] dark:text-[#38bdf8]">
+                LIVE
+              </span>
+            </div>
+            <p className="truncate text-[12px] text-[#667781] dark:text-[#8696a0]">
+              Instant live voice call — picks up right away
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onStartNathanVoiceCall}
+            aria-label="Call Nathan AI live"
+            className="flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-gradient-to-r from-[#10c998] to-[#06b6d4] px-3.5 text-xs font-semibold text-white shadow-sm hover:opacity-95 transition-opacity cursor-pointer"
+          >
+            <Phone className="h-4 w-4" />
+            <span>Call</span>
+          </button>
+        </div>
+      )}
+
+      {visibleCalls.length === 0 ? (
+        <div className="flex flex-col items-center justify-center px-8 py-12 text-center">
+          <div className="flex h-14 w-14 items-center justify-center rounded-full bg-black/5 dark:bg-white/5 text-[#667781] dark:text-[#8696a0]">
+            <Phone className="h-6 w-6" />
+          </div>
+          <h3 className="mt-4 text-base font-semibold text-[#111b21] dark:text-[#e9edef]">
+            No recent calls
+          </h3>
+          <p className="mt-1.5 text-sm text-[#667781] dark:text-[#8696a0]">
+            Open any direct conversation to start a voice or video call, or call Nathan AI above.
+          </p>
+        </div>
+      ) : (
+        visibleCalls.map((call) => {
         const isOutgoing = call.callerId === me.uid;
         const peerId = isOutgoing ? call.calleeId : call.callerId;
         const peerName = isOutgoing ? call.calleeName : call.callerName;
@@ -133,7 +161,7 @@ export const CallsPanel: React.FC<CallsPanelProps> = ({
             </button>
           </div>
         );
-      })}
+      }))}
     </div>
   );
 };
