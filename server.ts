@@ -523,8 +523,26 @@ async function startServer() {
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distDir)) {
-      app.use(express.static(distDir));
+      app.use(
+        express.static(distDir, {
+          setHeaders: (res, filePath) => {
+            const base = path.basename(filePath);
+            if (
+              base === 'sw.js' ||
+              base === 'registerSW.js' ||
+              base === 'index.html' ||
+              base === 'manifest.webmanifest'
+            ) {
+              res.setHeader(
+                'Cache-Control',
+                'no-store, no-cache, must-revalidate, proxy-revalidate'
+              );
+            }
+          },
+        })
+      );
       app.get('*', (_req, res) => {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
         res.sendFile(path.join(distDir, 'index.html'));
       });
     }

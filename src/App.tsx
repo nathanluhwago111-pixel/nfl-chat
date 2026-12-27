@@ -607,6 +607,21 @@ function NflApp() {
     return unsub;
   }, [authReady, myUid, activeCall, seenIncomingIds]);
 
+  const wasInCallRef = useRef(false);
+  useEffect(() => {
+    const inCall = Boolean(activeCall);
+    if (inCall) {
+      document.documentElement.dataset.nflInCall = '1';
+      wasInCallRef.current = true;
+    } else {
+      delete document.documentElement.dataset.nflInCall;
+      if (wasInCallRef.current) {
+        wasInCallRef.current = false;
+        window.dispatchEvent(new Event('nfl:call-ended'));
+      }
+    }
+  }, [activeCall]);
+
   const usersById = useMemo(() => {
     const map: Record<string, UserProfile> = {};
     directory.forEach((u) => {
