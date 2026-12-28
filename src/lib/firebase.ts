@@ -37,11 +37,23 @@ export interface FirestoreErrorInfo {
   };
 }
 
+export function isFirestoreQuotaExceeded(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error || '');
+  return /quota|resource_exhausted|resource-exhausted|exceeded|429/i.test(msg);
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null
 ): never {
+  if (isFirestoreQuotaExceeded(error)) {
+    try {
+      window.localStorage.setItem('nfl_quota_fallback', '1');
+    } catch {
+      // Ignore
+    }
+  }
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {

@@ -12,7 +12,7 @@ import {
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import type { User } from 'firebase/auth';
-import { db, handleFirestoreError, OperationType, storage } from './firebase';
+import { db, handleFirestoreError, isFirestoreQuotaExceeded, OperationType, storage } from './firebase';
 import {
   compressAvatarToDataUrl,
   directChatId,
@@ -57,12 +57,95 @@ export async function ensureUserProfile(
   const userRef = doc(db, 'users', user.uid);
   const privRef = doc(db, 'users', user.uid, 'private', 'info');
 
-  const [userSnap, privSnap] = await Promise.all([
-    getDoc(userRef).catch((err) => handleFirestoreError(err, OperationType.GET, `users/${user.uid}`)),
-    getDoc(privRef).catch((err) =>
-      handleFirestoreError(err, OperationType.GET, `users/${user.uid}/private/info`)
-    ),
-  ]);
+  let userSnap: Awaited<ReturnType<typeof getDoc>> | null = null;
+  let privSnap: Awaited<ReturnType<typeof getDoc>> | null = null;
+  let quotaHit = false;
+
+  try {
+    const res = await Promise.all([
+      getDoc(userRef),
+      getDoc(privRef),
+    ]);
+    userSnap = res[0];
+    privSnap = res[1];
+  } catch (err) {
+    if (isFirestoreQuotaExceeded(err)) {
+      quotaHit = true;
+      window.localStorage.setItem('nfl_quota_fallback', '1');
+    } else {
+      handleFirestoreError(err, OperationType.GET, `users/${user.uid}`);
+    }
+  }
+
+  if (quotaHit) {
+    const localKey = `nfl_local_profile_${user.uid}`;
+    let profile: UserProfile;
+    let priv: UserPrivateInfo;
+    try {
+      const raw = window.localStorage.getItem(localKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { profile: UserProfile; priv: UserPrivateInfo };
+        return { profile: parsed.profile, privateInfo: parsed.priv, isNewUser: false };
+      }
+    } catch {
+      // Ignore
+    }
+
+    const phone = (registrationMeta?.phone || user.phoneNumber || '').trim().slice(0, 24);
+    const displayName = (
+      registrationMeta?.fullName ||
+      user.displayName ||
+      emailHandle ||
+      'NFL Chatter User'
+    ).trim().slice(0, 60);
+    const username = sanitizeUsername(registrationMeta?.username || emailHandle || displayName) || `user_${user.uid.slice(0, 6)}`;
+    const photoURL = safeAvatarUrl(user.photoURL || '');
+
+    profile = {
+      uid: user.uid,
+      displayName,
+      displayNameLower: displayName.toLowerCase(),
+      username,
+      usernameLower: username.toLowerCase(),
+      phone,
+      showPhone: false,
+      showLastSeen: true,
+      photoURL,
+      about: 'Using NFL Chatter (Offline Quota Mode).',
+      discoverable: true,
+      isOnline: true,
+      sessionActive: true,
+      lastHeartbeatAt: Timestamp.now(),
+      lastSeen: Timestamp.now(),
+      publicKeyJwk: '',
+      ...(isFounderAuth ? { isFounder: true } : {}),
+      createdAt: Timestamp.now(),
+      updatedAt: Timestamp.now(),
+    };
+
+    priv = {
+      uid: user.uid,
+      email: realAuthEmail,
+      phone,
+      theme: 'dark',
+      readReceipts: true,
+      soundNotifications: true,
+      browserNotifications: false,
+      updatedAt: Timestamp.now(),
+    };
+
+    try {
+      window.localStorage.setItem(localKey, JSON.stringify({ profile, priv }));
+    } catch {
+      // Ignore
+    }
+
+    return { profile, privateInfo: priv, isNewUser: true };
+  }
+
+  if (!userSnap || !privSnap) {
+    throw new Error('Failed to load user profile documents.');
+  }
 
   const ensurePublicProfile = async (): Promise<UserProfile> => {
     try {

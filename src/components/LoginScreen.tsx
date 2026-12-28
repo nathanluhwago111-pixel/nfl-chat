@@ -34,6 +34,7 @@ interface LoginScreenProps {
   onEmailAuthComplete: (meta?: { fullName?: string; username?: string; phone?: string }) => void;
   isDark: boolean;
   onToggleTheme: () => void;
+  externalError?: string;
 }
 
 const SYNTHETIC_PHONE_DOMAIN = '@phone.nflchatter.app';
@@ -113,6 +114,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   onEmailAuthComplete,
   isDark,
   onToggleTheme,
+  externalError,
 }) => {
   const [mode, setMode] = useState<AuthMode>('login');
   const [phoneFlow, setPhoneFlow] = useState<PhoneFlow>('password-register');
@@ -681,12 +683,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
               <div id="nfl-phone-recaptcha" />
 
-              {error && (
+              {(error || externalError) && (
                 <div
                   className="rounded-xl bg-red-500/10 border border-red-500/20 px-3.5 py-2.5 text-xs text-red-600 dark:text-red-300 space-y-2"
                   role="alert"
                 >
-                  <p>{error}</p>
+                  <p>{error || externalError}</p>
                   {providerDisabled && (
                     <div className="flex flex-wrap items-center gap-3 pt-0.5">
                       <a

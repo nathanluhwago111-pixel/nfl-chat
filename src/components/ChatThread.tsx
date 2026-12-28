@@ -167,6 +167,8 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const typingTimerRef = useRef<number | null>(null);
+  const typingActiveRef = useRef(false);
+  const lastTypingSentAtRef = useRef(0);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const meta = getChatDisplayMeta(chat, me.uid, usersById);
@@ -280,7 +282,10 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   useEffect(() => {
     return () => {
       if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current);
-      setTypingStatus(chat.id, me.uid, false);
+      if (typingActiveRef.current) {
+        typingActiveRef.current = false;
+        setTypingStatus(chat.id, me.uid, false);
+      }
       if (recorderRef.current && recorderRef.current.state !== 'inactive') {
         recordCancelledRef.current = true;
         recorderRef.current.stop();
@@ -301,11 +306,20 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
     setDraft(value);
     if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current);
     if (value.trim()) {
-      setTypingStatus(chat.id, me.uid, true);
+      const now = Date.now();
+      if (!typingActiveRef.current || now - lastTypingSentAtRef.current > 4000) {
+        typingActiveRef.current = true;
+        lastTypingSentAtRef.current = now;
+        setTypingStatus(chat.id, me.uid, true);
+      }
       typingTimerRef.current = window.setTimeout(() => {
-        setTypingStatus(chat.id, me.uid, false);
-      }, 3000);
-    } else {
+        if (typingActiveRef.current) {
+          typingActiveRef.current = false;
+          setTypingStatus(chat.id, me.uid, false);
+        }
+      }, 4500);
+    } else if (typingActiveRef.current) {
+      typingActiveRef.current = false;
       setTypingStatus(chat.id, me.uid, false);
     }
   };

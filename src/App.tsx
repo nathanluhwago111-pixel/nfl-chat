@@ -4,6 +4,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -115,6 +116,7 @@ function NflApp() {
   const [authReady, setAuthReady] = useState(false);
   const [me, setMe] = useState<UserProfile | null>(null);
   const [privateInfo, setPrivateInfo] = useState<UserPrivateInfo | null>(null);
+  const [profileLoadError, setProfileLoadError] = useState('');
   const [e2eeReady, setE2eeReady] = useState(false);
   const [themeId, setThemeId] = useState<string>(() => {
     try {
@@ -179,6 +181,18 @@ function NflApp() {
     undefined
   );
   const heartbeatRef = useRef<number | null>(null);
+  const lastPresenceSentRef = useRef<{ online: boolean; active: boolean; at: number }>({
+    online: false,
+    active: false,
+    at: 0,
+  });
+  const checkedChatFlagsRef = useRef<Set<string>>(new Set());
+  const lastMarkedReadRef = useRef<Record<string, number>>({});
+  const dirFetchedAtRef = useRef(0);
+  const activeCallRef = useRef(activeCall);
+  activeCallRef.current = activeCall;
+  const seenIncomingIdsRef = useRef(seenIncomingIds);
+  seenIncomingIdsRef.current = seenIncomingIds;
   const prevChatTimesRef = useRef<Record<string, number>>({});
   const initialChatsLoadedRef = useRef(false);
   const savedContactsRef = useRef(savedContacts);
@@ -239,6 +253,10 @@ function NflApp() {
         }
         initialChatsLoadedRef.current = false;
         prevChatTimesRef.current = {};
+        dirFetchedAtRef.current = 0;
+        checkedChatFlagsRef.current.clear();
+        lastMarkedReadRef.current = {};
+        seenIncomingIdsRef.current = {};
         setMe(null);
         setPrivateInfo(null);
         setE2eeReady(false);
@@ -260,6 +278,7 @@ function NflApp() {
         const regMeta = pendingRegMetaRef.current;
         pendingRegMetaRef.current = undefined;
         const { profile, privateInfo: priv, isNewUser } = await ensureUserProfile(user, regMeta);
+        setProfileLoadError('');
         setMe(profile);
         setPrivateInfo(priv);
 
@@ -293,6 +312,14 @@ function NflApp() {
         })();
       } catch (err) {
         console.error('Failed to initialize user profile:', err);
+        const msg = err instanceof Error ? err.message : String(err || '');
+        if (/quota|resource_exhausted|resource-exhausted|exceeded/i.test(msg)) {
+          setProfileLoadError(
+            "You've exceeded your Firestore quota for today. It resets automatically at midnight Pacific Time (next day)."
+          );
+        } else {
+          setProfileLoadError('Could not load your account right now. Please try again shortly.');
+        }
       } finally {
         setAuthReady(true);
       }
@@ -300,29 +327,40 @@ function NflApp() {
     return unsub;
   }, []);
 
-  // Strict live presence heartbeat & immediate disconnect handling
+  // Quota-friendly presence heartbeat (every 5 minutes, deduplicated)
   const myUid = me?.uid || '';
   useEffect(() => {
     if (!myUid) return;
 
-    const beat = (online: boolean, active: boolean) => {
+    const beat = (online: boolean, active: boolean, force = false) => {
+      const now = Date.now();
+      const prev = lastPresenceSentRef.current;
+      // Skip duplicate state writes within 60s (and keep periodic refreshes spaced 5m apart)
+      if (!force && prev.online === online && prev.active === active && now - prev.at < 60_000) {
+        return;
+      }
+      lastPresenceSentRef.current = { online, active, at: now };
       sendPresenceHeartbeat(myUid, online, active);
     };
 
-    // Initial heartbeat on login
-    beat(document.visibilityState === 'visible', true);
+    // Initial heartbeat already written by ensureUserProfile during sign-in; record timestamp to avoid duplicate write
+    lastPresenceSentRef.current = {
+      online: document.visibilityState === 'visible',
+      active: true,
+      at: Date.now(),
+    };
 
     heartbeatRef.current = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        beat(true, true);
+        beat(true, true, true);
       }
-    }, 45000);
+    }, 5 * 60 * 1000);
 
     const handleVisibility = () => {
       beat(document.visibilityState === 'visible', true);
     };
     const handleDisconnect = () => {
-      beat(false, false);
+      beat(false, false, true);
     };
 
     document.addEventListener('visibilitychange', handleVisibility);
@@ -340,14 +378,21 @@ function NflApp() {
     };
   }, [myUid]);
 
-  // Directory listener (public profiles, no email)
+  // Directory loader: one-time bounded getDocs (avoids O(N^2) real-time push storm across all users)
   useEffect(() => {
     if (!authReady || !myUid) return;
+    const isContactsView = tab === 'contacts' || newChatOpen;
+    const cacheAge = Date.now() - dirFetchedAtRef.current;
+    if (dirFetchedAtRef.current > 0 && (!isContactsView || cacheAge < 5 * 60 * 1000)) {
+      return;
+    }
+    let active = true;
     const path = 'users';
     const q = query(collection(db, path), where('discoverable', '==', true), limit(60));
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
+    dirFetchedAtRef.current = Date.now();
+    getDocs(q)
+      .then((snap) => {
+        if (!active) return;
         const docs = snap.docs.map((d) => d.data() as UserProfile);
         setDirectory(docs);
         const byId: Record<string, UserProfile> = {};
@@ -355,11 +400,15 @@ function NflApp() {
           byId[u.uid] = u;
         });
         usersByIdRef.current = byId;
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, path)
-    );
-    return unsub;
-  }, [authReady, myUid]);
+      })
+      .catch((err) => {
+        dirFetchedAtRef.current = 0;
+        handleFirestoreError(err, OperationType.LIST, path);
+      });
+    return () => {
+      active = false;
+    };
+  }, [authReady, myUid, tab, newChatOpen]);
 
   // Saved contacts listener
   useEffect(() => {
@@ -540,11 +589,14 @@ function NflApp() {
     return unsub;
   }, [authReady, myUid, chatLimit]);
 
-  // Load own member flags per chat
+  // Load own member flags per chat (at most once per chat per session)
   useEffect(() => {
     if (!myUid || chats.length === 0) return;
-    const missing = chats.filter((c) => !myChatFlags[c.id]);
+    const missing = chats.filter(
+      (c) => !myChatFlags[c.id] && !checkedChatFlagsRef.current.has(c.id)
+    );
     if (missing.length === 0) return;
+    missing.forEach((c) => checkedChatFlagsRef.current.add(c.id));
     let active = true;
     Promise.all(
       missing.map(async (c) => {
@@ -552,6 +604,7 @@ function NflApp() {
           const snap = await getDoc(doc(db, 'chats', c.id, 'members', myUid));
           return snap.exists() ? ([c.id, snap.data() as ChatMemberDoc] as const) : null;
         } catch {
+          checkedChatFlagsRef.current.delete(c.id);
           return null;
         }
       })
@@ -583,8 +636,21 @@ function NflApp() {
     const unsubMsgs = onSnapshot(
       msgQ,
       (snap) => {
-        setMessages(snap.docs.map((d) => d.data() as MessageDoc));
-        markChatRead(activeChatId, myUid);
+        const docs = snap.docs.map((d) => d.data() as MessageDoc);
+        setMessages(docs);
+        // Only write lastReadAt when there is a genuinely newer message from someone else
+        const latestOther = [...docs].reverse().find((m) => m.senderId !== myUid);
+        const latestOtherMs = latestOther?.createdAt?.toMillis?.() ?? 0;
+        const alreadyMarkedMs = lastMarkedReadRef.current[activeChatId] ?? 0;
+        const currentFlagReadMs = myChatFlagsRef.current[activeChatId]?.lastReadAt?.toMillis?.() ?? 0;
+        if (
+          latestOtherMs > 0 &&
+          latestOtherMs > alreadyMarkedMs &&
+          latestOtherMs > currentFlagReadMs
+        ) {
+          lastMarkedReadRef.current[activeChatId] = latestOtherMs;
+          markChatRead(activeChatId, myUid);
+        }
       },
       (err) => handleFirestoreError(err, OperationType.LIST, msgPath)
     );
@@ -644,9 +710,16 @@ function NflApp() {
         setCalls(list);
 
         const incomingRinging = list.find(
-          (c) => c.calleeId === myUid && c.status === 'ringing' && !seenIncomingIds[c.id]
+          (c) =>
+            c.calleeId === myUid &&
+            c.status === 'ringing' &&
+            !seenIncomingIdsRef.current[c.id]
         );
-        if (incomingRinging && !activeCall) {
+        if (incomingRinging && !activeCallRef.current) {
+          seenIncomingIdsRef.current = {
+            ...seenIncomingIdsRef.current,
+            [incomingRinging.id]: true,
+          };
           setSeenIncomingIds((prev) => ({ ...prev, [incomingRinging.id]: true }));
           const peer: UserProfile = {
             uid: incomingRinging.callerId,
@@ -698,7 +771,7 @@ function NflApp() {
       (err) => handleFirestoreError(err, OperationType.LIST, path)
     );
     return unsub;
-  }, [authReady, myUid, activeCall, seenIncomingIds]);
+  }, [authReady, myUid]);
 
   const wasInCallRef = useRef(false);
   useEffect(() => {
@@ -964,9 +1037,11 @@ function NflApp() {
           onGoogleSignIn={handleGoogleSignIn}
           onEmailAuthComplete={(meta) => {
             pendingRegMetaRef.current = meta;
+            setProfileLoadError('');
           }}
           isDark={isDark}
           onToggleTheme={toggleQuickTheme}
+          externalError={profileLoadError}
         />
       </div>
     );

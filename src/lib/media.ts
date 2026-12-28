@@ -4,7 +4,7 @@ import { playMessageNotificationSound } from './ringtone';
 export const MAX_INLINE_DATA_URL_LEN = 350000;
 export const MAX_AVATAR_DATA_URL_LEN = 60000;
 export const MAX_STORAGE_FILE_BYTES = 15 * 1024 * 1024; // 15 MB
-export const ONLINE_HEARTBEAT_WINDOW_MS = 120 * 1000; // 2 minutes
+export const ONLINE_HEARTBEAT_WINDOW_MS = 7 * 60 * 1000; // 7 minutes (pairs with 5-min heartbeat)
 
 export function makeSafeId(prefix = 'id'): string {
   const random =
