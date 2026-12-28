@@ -62,18 +62,22 @@ export async function ensureUserProfile(
   let quotaHit = false;
 
   try {
-    const res = await Promise.all([
+    const fetchPromise = Promise.all([
       getDoc(userRef),
       getDoc(privRef),
     ]);
+    const timeoutPromise = new Promise<never>((_, reject) =>
+      window.setTimeout(() => reject(new Error('Firestore timeout')), 3500)
+    );
+    const res = await Promise.race([fetchPromise, timeoutPromise]);
     userSnap = res[0];
     privSnap = res[1];
   } catch (err) {
-    if (isFirestoreQuotaExceeded(err)) {
-      quotaHit = true;
+    quotaHit = true;
+    try {
       window.localStorage.setItem('nfl_quota_fallback', '1');
-    } else {
-      handleFirestoreError(err, OperationType.GET, `users/${user.uid}`);
+    } catch {
+      // Ignore
     }
   }
 
